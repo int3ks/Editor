@@ -2,21 +2,17 @@ package org.inteks.editor;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.PendingIntent;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageInstaller;
-import android.net.Uri;
-import android.os.Build;
-import android.provider.Settings;
 import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -103,35 +99,32 @@ public class Updater {
         }).start();
     }
 
+    /**
+     * Update herunterladen und wie ein Dateimanager als APK öffnen: so greift der eingestellte Standard-Installer
+     * (z. B. SamTweak über Shizuku); ohne eigenen Standard kommt der System-Installer.
+     */
     private static void install(final Activity a, final String url) {
-        if (!a.getPackageManager().canRequestPackageInstalls()) {
-            Toast.makeText(a, R.string.ed_update_allow, Toast.LENGTH_LONG).show();
-            a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.getPackageName())));
-            return;
-        }
         Toast.makeText(a, R.string.ed_update_loading, Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    PackageInstaller pi = a.getPackageManager().getPackageInstaller();
-                    PackageInstaller.SessionParams params =
-                            new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-                    params.setAppPackageName(a.getPackageName());
-                    int id = pi.createSession(params);
-                    try (PackageInstaller.Session s = pi.openSession(id)) {
-                        HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
-                        con.setInstanceFollowRedirects(true);
-                        try (InputStream in = con.getInputStream(); OutputStream out = s.openWrite("editor.apk", 0, -1)) {
-                            byte[] buf = new byte[65536];
-                            int n;
-                            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                            s.fsync(out);
-                        }
-                        Intent i = new Intent(a, Result.class);
-                        int flags = PendingIntent.FLAG_UPDATE_CURRENT
-                                | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
-                        s.commit(PendingIntent.getBroadcast(a, id, i, flags).getIntentSender());
+                    File f = ApkProvider.file(a), tmp = new File(f.getPath() + ".part");
+                    HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+                    con.setInstanceFollowRedirects(true);
+                    try (InputStream in = con.getInputStream(); OutputStream out = new FileOutputStream(tmp)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                     }
+                    if (!tmp.renameTo(f)) throw new java.io.IOException("rename");
+                    a.runOnUiThread(new Runnable() {
+                        public void run() {
+                            Intent i = new Intent(Intent.ACTION_VIEW)
+                                    .setDataAndType(ApkProvider.URI, "application/vnd.android.package-archive")
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                            a.startActivity(i);
+                        }
+                    });
                 } catch (final Exception e) {
                     a.runOnUiThread(new Runnable() {
                         public void run() {
@@ -142,20 +135,5 @@ public class Updater {
                 }
             }
         }).start();
-    }
-
-    /** Rückmeldung des PackageInstallers: Bestätigungsdialog anzeigen bzw. Fehler melden. */
-    public static class Result extends BroadcastReceiver {
-        @Override
-        public void onReceive(Context c, Intent i) {
-            int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
-            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT);
-                if (confirm != null) c.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } else if (status != PackageInstaller.STATUS_SUCCESS) {
-                Toast.makeText(c, c.getString(R.string.ed_update_failed,
-                        String.valueOf(i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))), Toast.LENGTH_LONG).show();
-            }
-        }
     }
 }
