@@ -543,6 +543,14 @@ public class EditorActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        // Zurück: unveränderte Datei vom Gerät schließen (Notizen und geänderte Dateien bleiben offen),
+        // dann zurück zur vorherigen App - der Editor selbst bleibt im Hintergrund mit allen Tabs.
+        if (cur != null && !cur.note && cur.uri != null && (!cur.dirty || cur.readOnly)) removeDoc(cur);
+        moveTaskToBack(true);
+    }
+
+    /** Menü Datei -> Beenden: bei ungespeicherten Änderungen nachfragen, dann App schließen. */
+    private void exitApp() {
         for (Doc d : docs) {
             if (d.dirty && !d.readOnly) {
                 new AlertDialog.Builder(this)
@@ -557,7 +565,7 @@ public class EditorActivity extends Activity {
                 return;
             }
         }
-        super.onBackPressed();
+        finish();
     }
 
     // ---------------------------------------------------------------- Tabs merken (auch nach "Beenden erzwingen")
@@ -1640,7 +1648,7 @@ public class EditorActivity extends Activity {
             case M_SAVE: if (cur != null) save(cur); break;
             case M_SAVE_AS: if (cur != null) saveAs(cur); break;
             case M_CLOSE: if (cur != null) closeDoc(cur); break;
-            case M_EXIT: onBackPressed(); break;
+            case M_EXIT: exitApp(); break;
             case M_UNDO: if (cur != null) undo(cur, false); break;
             case M_REDO: if (cur != null) undo(cur, true); break;
             case M_ALL: if (cur != null) cur.edit.selectAll(); break;
