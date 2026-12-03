@@ -52,7 +52,7 @@ import java.util.Locale;
 public class EditorActivity extends Activity {
 
     private static final int REQ_OPEN = 1, REQ_SAVE_AS = 2, REQ_LOGIN = 3;
-    private static final int MENU_FILE = 100, MENU_EDIT = 101, MENU_SEARCH = 102, MENU_VIEW = 103, MENU_ONEDRIVE = 104;
+    private static final int MENU_FILE = 100, MENU_EDIT = 101, MENU_SEARCH = 102, MENU_VIEW = 103, MENU_ONEDRIVE = 104, MENU_TOOLS = 105;
     private static final int MAX_BYTES = 8 * 1024 * 1024;
 
     static class Edit {
@@ -75,6 +75,7 @@ public class EditorActivity extends Activity {
         CodeEdit edit;
         LinearLayout tab;
         TextView tabTitle;
+        boolean marked; // mit Strg+Klick als zweiter Tab zum Vergleichen markiert
         final ArrayList<Edit> undo = new ArrayList<>(), redo = new ArrayList<>();
     }
 
@@ -88,6 +89,11 @@ public class EditorActivity extends Activity {
     private EditText findField;
     private boolean dark, wrap, numbers;
     private float fontSp;
+    private boolean ctrlHeld, touchCtrl; // Strg gedrückt (Tastatur bzw. beim Antippen eines Tabs)
+    private LinearLayout results;
+    private TextView resultsTitle;
+    private android.widget.ListView resultsList;
+    private String lastFindAll = "";
     private int newCounter = 1;
 
     // Farben (applyColors)
@@ -136,6 +142,7 @@ public class EditorActivity extends Activity {
         addMenu(R.string.ed_menu_edit, MENU_EDIT);
         addMenu(R.string.ed_menu_search, MENU_SEARCH);
         addMenu(R.string.ed_menu_view, MENU_VIEW);
+        addMenu(R.string.ed_menu_tools, MENU_TOOLS);
         addMenu(R.string.ed_menu_onedrive, MENU_ONEDRIVE);
         root.addView(menuBar);
 
@@ -202,6 +209,34 @@ public class EditorActivity extends Activity {
 
         editors = new FrameLayout(this);
         root.addView(editors, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        // Alle suchen: Trefferliste unten, Antippen springt zur Stelle
+        results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout rh = new LinearLayout(this);
+        rh.setGravity(Gravity.CENTER_VERTICAL);
+        rh.setBackgroundColor(0xFF2D2D30);
+        resultsTitle = new TextView(this);
+        resultsTitle.setTextSize(12);
+        resultsTitle.setTextColor(0xFFE0E0E0);
+        resultsTitle.setSingleLine(true);
+        resultsTitle.setPadding(dp(10), dp(4), dp(10), dp(4));
+        rh.addView(resultsTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView rx = barButton("✕", new View.OnClickListener() {
+            public void onClick(View v) {
+                closeResults();
+            }
+        });
+        rx.setTextSize(13);
+        rx.setTextColor(0xFF9A9A9A);
+        rh.addView(rx);
+        results.addView(rh);
+        resultsList = new android.widget.ListView(this);
+        resultsList.setBackgroundColor(0xFF1E1E1E);
+        resultsList.setDivider(null);
+        results.addView(resultsList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)));
+        results.setVisibility(View.GONE);
+        root.addView(results);
 
         status = new TextView(this);
         status.setTextSize(12);
@@ -321,7 +356,22 @@ public class EditorActivity extends Activity {
         d.tabTitle.setPadding(dp(12), dp(7), dp(4), dp(7));
         d.tabTitle.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                select(d);
+                if ((ctrlHeld || touchCtrl) && d != cur) {
+                    d.marked = !d.marked;
+                    refreshTabs();
+                } else select(d);
+            }
+        });
+        d.tabTitle.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                tabMenu(d);
+                return true;
+            }
+        });
+        d.tabTitle.setOnContextClickListener(new View.OnContextClickListener() {
+            public boolean onContextClick(View v) {
+                tabMenu(d); // rechte Maustaste
+                return true;
             }
         });
         TextView close = new TextView(this);
@@ -336,6 +386,9 @@ public class EditorActivity extends Activity {
         // mittlere Maustaste auf dem Tab = schließen (wie Notepad++/Browser)
         View.OnTouchListener middle = new View.OnTouchListener() {
             public boolean onTouch(View v, android.view.MotionEvent e) {
+                if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                    touchCtrl = (e.getMetaState() & KeyEvent.META_CTRL_ON) != 0;
+                }
                 if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
                         && (e.getButtonState() & android.view.MotionEvent.BUTTON_TERTIARY) != 0) {
                     middleClose(d);
@@ -390,8 +443,9 @@ public class EditorActivity extends Activity {
 
     private void refreshTabs() {
         for (Doc d : docs) {
+            if (d == cur) d.marked = false;
             d.tabTitle.setText((d.dirty ? "*" : "") + (d.readOnly ? "🔒 " : "") + title(d));
-            d.tab.setBackgroundColor(d == cur ? cTabActive : cTab);
+            d.tab.setBackgroundColor(d == cur ? cTabActive : d.marked ? 0xFF3A4A5E : cTab);
             d.tabTitle.setTextColor(d == cur ? 0xFFFFFFFF : 0xFFB0B0B0);
             ((TextView) d.tab.getChildAt(1)).setTextColor(0xFF9A9A9A);
         }
@@ -530,6 +584,7 @@ public class EditorActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        ctrlHeld = false;
         saveHandler.removeCallbacks(saveRunnable);
         saveStateNow();
     }
@@ -1274,6 +1329,232 @@ public class EditorActivity extends Activity {
                 .show();
     }
 
+    // ---------------------------------------------------------------- Tools: JSON / XML formatieren
+
+    /** Markierung (sonst ganzen Tab) formatieren; rückgängig mit Strg+Z. Bei Syntaxfehler Cursor an die Stelle. */
+    private void format(boolean json) {
+        if (cur == null) return;
+        if (cur.readOnly) {
+            Toast.makeText(this, R.string.ed_readonly, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        CodeEdit e = cur.edit;
+        int a = Math.max(0, Math.min(e.getSelectionStart(), e.getSelectionEnd()));
+        int b = Math.max(e.getSelectionStart(), e.getSelectionEnd());
+        boolean sel = b > a;
+        if (!sel) {
+            a = 0;
+            b = e.length();
+        }
+        String text = e.getText().subSequence(a, b).toString();
+        String result;
+        try {
+            result = json ? Formatters.formatJson(text) : Formatters.formatXml(text);
+        } catch (Formatters.SyntaxError ex) {
+            int line = Math.min(e.lineCount() - 1, e.lineOf(a) + ex.line - 1);
+            int ls = e.lineStart(line);
+            int col = ex.line == 1 ? a - ls + ex.column : ex.column;
+            int lineEnd = line + 1 < e.lineCount() ? e.lineStart(line + 1) - 1 : e.length();
+            e.requestFocus();
+            e.setSelection(Math.max(ls, Math.min(lineEnd, ls + col - 1)));
+            new AlertDialog.Builder(this)
+                    .setMessage(getString(R.string.ed_format_error, json ? "JSON" : "XML", ex.getMessage(), line + 1, col))
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+            return;
+        }
+        if (result.equals(text)) return;
+        e.getText().replace(a, b, result);
+        e.requestFocus();
+        if (sel) e.setSelection(a, a + result.length());
+        else e.setSelection(0);
+    }
+
+    // ---------------------------------------------------------------- Alle suchen (aktueller Tab)
+
+    private static final class Hit {
+        Doc doc;
+        int line, col, len;
+        String query;
+        CharSequence label;
+    }
+
+    private void findAll() {
+        if (cur == null) return;
+        final EditText in = new EditText(this);
+        in.setSingleLine(true);
+        String preset = lastFindAll;
+        int sa = Math.min(cur.edit.getSelectionStart(), cur.edit.getSelectionEnd());
+        int sb = Math.max(cur.edit.getSelectionStart(), cur.edit.getSelectionEnd());
+        if (sb > sa) {
+            String sel = cur.edit.getText().subSequence(sa, sb).toString();
+            if (sel.indexOf('\n') < 0) preset = sel;
+        }
+        in.setText(preset);
+        in.selectAll();
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(R.string.ed_find_all)
+                .setMessage(R.string.ed_find_all_hint)
+                .setView(in)
+                .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        runFindAll(in.getText().toString());
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .create();
+        in.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            public boolean onEditorAction(TextView v, int a, KeyEvent ev) {
+                dlg.dismiss();
+                runFindAll(in.getText().toString());
+                return true;
+            }
+        });
+        dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        dlg.show();
+    }
+
+    private void runFindAll(String q) {
+        if (q.isEmpty() || cur == null) return;
+        lastFindAll = q;
+        final Doc d = cur;
+        String t = d.edit.getText().toString();
+        String lt = t.toLowerCase(Locale.ROOT), lq = q.toLowerCase(Locale.ROOT);
+        final List<Hit> hits = new ArrayList<>();
+        if (lt.length() == t.length() && lq.length() == q.length()) {
+            for (int i = lt.indexOf(lq); i >= 0 && hits.size() < 5000; i = lt.indexOf(lq, i + lq.length())) {
+                Hit h = new Hit();
+                h.doc = d;
+                h.line = d.edit.lineOf(i);
+                int ls = d.edit.lineStart(h.line);
+                h.col = i - ls;
+                h.len = q.length();
+                h.query = q;
+                int le = t.indexOf('\n', i);
+                if (le < 0) le = t.length();
+                int from = Math.max(ls, i - 80), to = Math.min(le, i + q.length() + 160);
+                String pre = String.format(Locale.ROOT, "%6d: ", h.line + 1);
+                String before = (from > ls ? "…" : "") + t.substring(from, i).replaceAll("^\\s+", "");
+                android.text.SpannableStringBuilder sp = new android.text.SpannableStringBuilder();
+                sp.append(pre);
+                sp.setSpan(new android.text.style.ForegroundColorSpan(0xFF858585), 0, pre.length(), 0);
+                sp.append(before);
+                int hs = sp.length();
+                sp.append(t, i, i + q.length());
+                sp.setSpan(new android.text.style.BackgroundColorSpan(0xFF61511A), hs, sp.length(), 0);
+                sp.append(t, i + q.length(), to).append(to < le ? "…" : "");
+                h.label = sp;
+                hits.add(h);
+            }
+        }
+        resultsTitle.setText(getString(R.string.ed_find_all_result,
+                hits.size() >= 5000 ? "> 5000" : String.valueOf(hits.size()), q, title(d)));
+        resultsList.setAdapter(new android.widget.BaseAdapter() {
+            public int getCount() {
+                return hits.size();
+            }
+
+            public Object getItem(int i) {
+                return hits.get(i);
+            }
+
+            public long getItemId(int i) {
+                return i;
+            }
+
+            public View getView(int i, View v, ViewGroup parent) {
+                TextView tv = (TextView) v;
+                if (tv == null) {
+                    tv = new TextView(EditorActivity.this);
+                    tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+                    tv.setTextSize(13);
+                    tv.setTextColor(0xFFDCDCDC);
+                    tv.setSingleLine(true);
+                    tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    tv.setPadding(dp(6), dp(3), dp(6), dp(3));
+                }
+                tv.setText(hits.get(i).label);
+                return tv;
+            }
+        });
+        resultsList.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
+            public void onItemClick(android.widget.AdapterView<?> p, View v, int i, long id) {
+                jumpTo(hits.get(i));
+            }
+        });
+        results.setVisibility(View.VISIBLE);
+    }
+
+    private void jumpTo(Hit h) {
+        if (!docs.contains(h.doc)) return;
+        if (h.doc != cur) select(h.doc);
+        CodeEdit e = h.doc.edit;
+        String t = e.getText().toString();
+        int line = Math.min(h.line, e.lineCount() - 1);
+        int ls = e.lineStart(line);
+        int le = t.indexOf('\n', ls);
+        if (le < 0) le = t.length();
+        int pos = ls + h.col;
+        if (!(pos + h.len <= le && t.regionMatches(true, pos, h.query, 0, h.len))) {
+            // Zeile seitdem geändert: Begriff in derselben Zeile suchen, sonst Zeilenanfang
+            int i = t.substring(ls, le).toLowerCase(Locale.ROOT).indexOf(h.query.toLowerCase(Locale.ROOT));
+            pos = i >= 0 ? ls + i : ls;
+            if (i < 0) h = null;
+        }
+        e.requestFocus();
+        if (h != null) e.setSelection(pos, Math.min(t.length(), pos + h.len));
+        else e.setSelection(pos);
+    }
+
+    private void closeResults() {
+        results.setVisibility(View.GONE);
+        resultsList.setAdapter(null);
+        if (cur != null) cur.edit.requestFocus();
+    }
+
+    // ---------------------------------------------------------------- Zwei Tabs vergleichen
+
+    private Doc markedDoc() {
+        for (Doc d : docs) if (d.marked && d != cur) return d;
+        return null;
+    }
+
+    /** Langes Drücken/Rechtsklick auf einen Tab: Vergleichen (mit Strg+Klick-markiertem oder diesem Tab) und Schließen. */
+    private void tabMenu(final Doc d) {
+        Doc m = markedDoc();
+        final Doc other = m != null ? m : d != cur ? d : null;
+        PopupMenu pm = new PopupMenu(this, d.tab);
+        pm.getMenu().add(0, 1, 0, other != null ? getString(R.string.ed_compare_with, title(cur), title(other))
+                : getString(R.string.ed_compare_hint)).setEnabled(other != null);
+        pm.getMenu().add(0, 2, 0, R.string.ed_close);
+        pm.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+            public boolean onMenuItemClick(MenuItem item) {
+                if (item.getItemId() == 1) compare(cur, other);
+                else closeDoc(d);
+                return true;
+            }
+        });
+        pm.show();
+    }
+
+    private void compare(Doc a, Doc b) {
+        if (a == null || b == null) return;
+        if (docs.indexOf(a) > docs.indexOf(b)) {
+            Doc t = a;
+            a = b;
+            b = t;
+        }
+        CompareActivity.leftName = title(a);
+        CompareActivity.leftText = a.edit.getText().toString();
+        CompareActivity.rightName = title(b);
+        CompareActivity.rightText = b.edit.getText().toString();
+        CompareActivity.dark = dark;
+        CompareActivity.fontSp = fontSp;
+        for (Doc d : docs) d.marked = false;
+        refreshTabs();
+        startActivity(new Intent(this, CompareActivity.class));
+    }
+
     // ---------------------------------------------------------------- Statuszeile
 
     private void updateStatus() {
@@ -1297,7 +1578,8 @@ public class EditorActivity extends Activity {
             M_UNDO = 10, M_REDO = 11, M_ALL = 12, M_EOL = 13,
             M_FIND = 20, M_NEXT = 21, M_PREV = 22, M_GOTO = 23,
             M_DARK = 30, M_WRAP = 31, M_NUMBERS = 32, M_BIGGER = 33, M_SMALLER = 34, M_RESET = 35,
-            M_LOGIN = 40, M_SYNC = 41, M_RENAME = 7, M_UPDATE = 50;
+            M_LOGIN = 40, M_SYNC = 41, M_RENAME = 7, M_UPDATE = 50,
+            M_FIND_ALL = 24, M_JSON = 60, M_XML = 61, M_COMPARE = 62;
 
     private void showMenu(View anchor, int which) {
         PopupMenu pm = new PopupMenu(this, anchor);
@@ -1320,6 +1602,7 @@ public class EditorActivity extends Activity {
             add(m, M_FIND, R.string.ed_find, "Strg+F");
             add(m, M_NEXT, R.string.ed_find_next, "F3");
             add(m, M_PREV, R.string.ed_find_prev, "Shift+F3");
+            add(m, M_FIND_ALL, R.string.ed_find_all, "Strg+Shift+F");
             add(m, M_GOTO, R.string.ed_goto, "Strg+G");
         } else if (which == MENU_VIEW) {
             add(m, M_DARK, dark ? R.string.ed_light : R.string.ed_dark, null);
@@ -1328,6 +1611,10 @@ public class EditorActivity extends Activity {
             add(m, M_BIGGER, R.string.ed_bigger, "Strg++");
             add(m, M_SMALLER, R.string.ed_smaller, "Strg+-");
             add(m, M_RESET, R.string.ed_reset_zoom, "Strg+0");
+        } else if (which == MENU_TOOLS) {
+            add(m, M_JSON, R.string.ed_format_json, "Strg+Alt+J");
+            add(m, M_XML, R.string.ed_format_xml, "Strg+Alt+X");
+            add(m, M_COMPARE, R.string.ed_compare, null);
         } else {
             if (OneDrive.isLoggedIn(this)) add(m, M_SYNC, R.string.ed_sync_now, null);
             add(m, M_LOGIN, OneDrive.isLoggedIn(this) ? R.string.ed_logout : R.string.ed_login, null);
@@ -1368,6 +1655,15 @@ public class EditorActivity extends Activity {
             case M_NEXT: find(true); break;
             case M_PREV: find(false); break;
             case M_GOTO: gotoLine(); break;
+            case M_FIND_ALL: findAll(); break;
+            case M_JSON: format(true); break;
+            case M_XML: format(false); break;
+            case M_COMPARE: {
+                Doc other = markedDoc();
+                if (other == null) Toast.makeText(this, R.string.ed_compare_hint, Toast.LENGTH_LONG).show();
+                else compare(cur, other);
+                break;
+            }
             case M_DARK: dark = !dark; prefs.edit().putBoolean("dark", dark).apply(); applyColors(); break;
             case M_WRAP: wrap = !wrap; prefs.edit().putBoolean("wrap", wrap).apply(); applyColors(); break;
             case M_NUMBERS: numbers = !numbers; prefs.edit().putBoolean("numbers", numbers).apply(); applyColors(); break;
@@ -1398,6 +1694,9 @@ public class EditorActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getKeyCode() == KeyEvent.KEYCODE_CTRL_LEFT || e.getKeyCode() == KeyEvent.KEYCODE_CTRL_RIGHT) {
+            ctrlHeld = e.getAction() == KeyEvent.ACTION_DOWN;
+        }
         if (e.getAction() == KeyEvent.ACTION_DOWN) {
             int k = e.getKeyCode();
             boolean shift = e.isShiftPressed();
@@ -1414,7 +1713,18 @@ public class EditorActivity extends Activity {
                     case KeyEvent.KEYCODE_W: if (cur != null) closeDoc(cur); return true;
                     case KeyEvent.KEYCODE_Z: if (cur != null) undo(cur, shift); return true;
                     case KeyEvent.KEYCODE_Y: if (cur != null) undo(cur, true); return true;
-                    case KeyEvent.KEYCODE_F: showFind(); return true;
+                    case KeyEvent.KEYCODE_F:
+                        if (shift) findAll();
+                        else showFind();
+                        return true;
+                    case KeyEvent.KEYCODE_J:
+                        if (!e.isAltPressed()) break;
+                        format(true);
+                        return true;
+                    case KeyEvent.KEYCODE_X:
+                        if (!e.isAltPressed()) break;
+                        format(false);
+                        return true;
                     case KeyEvent.KEYCODE_G: gotoLine(); return true;
                     case KeyEvent.KEYCODE_TAB:
                     case KeyEvent.KEYCODE_PAGE_DOWN:
@@ -1440,6 +1750,10 @@ public class EditorActivity extends Activity {
             }
             if (k == KeyEvent.KEYCODE_F3) {
                 find(!shift);
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_ESCAPE && results.getVisibility() == View.VISIBLE) {
+                closeResults();
                 return true;
             }
             if (k == KeyEvent.KEYCODE_ESCAPE && findBar.getVisibility() == View.VISIBLE) {

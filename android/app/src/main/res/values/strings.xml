@@ -59,4 +59,19 @@
     <string name="ed_update_allow">Please allow “Install unknown apps” for Editor, then try again</string>
     <string name="ed_update_loading">Downloading update…</string>
     <string name="ed_readonly">🔒 read-only</string>
+    <string name="ed_menu_tools">Tools</string>
+    <string name="ed_find_all">Find all…</string>
+    <string name="ed_find_all_hint">Search for (case-insensitive):</string>
+    <string name="ed_find_all_result">%1$s matches for “%2$s” in %3$s</string>
+    <string name="ed_format_json">Format JSON</string>
+    <string name="ed_format_xml">Format XML</string>
+    <string name="ed_format_error">%1$s is not valid:\n\n%2$s\n\nLine %3$d, column %4$d</string>
+    <string name="ed_compare">Compare two tabs</string>
+    <string name="ed_compare_with">Compare: %1$s ↔ %2$s</string>
+    <string name="ed_compare_hint">Mark a second tab with Ctrl+click or long-press another tab</string>
+    <string name="ed_compare_none">no differences</string>
+    <string name="ed_compare_one">1 changed line</string>
+    <string name="ed_compare_count">%1$d changed lines</string>
+    <string name="ed_compare_too_many">Too many differences for a useful comparison.</string>
+    <string name="ed_compare_only">Only differences</string>
 </resources>

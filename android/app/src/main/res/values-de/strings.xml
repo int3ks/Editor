@@ -59,4 +59,19 @@
     <string name="ed_update_allow">Bitte „Unbekannte Apps installieren“ für den Editor erlauben und dann nochmal</string>
     <string name="ed_update_loading">Update wird geladen…</string>
     <string name="ed_readonly">🔒 schreibgeschützt</string>
+    <string name="ed_menu_tools">Tools</string>
+    <string name="ed_find_all">Alle suchen…</string>
+    <string name="ed_find_all_hint">Suchen nach (Groß/klein egal):</string>
+    <string name="ed_find_all_result">%1$s Treffer für „%2$s“ in %3$s</string>
+    <string name="ed_format_json">JSON formatieren</string>
+    <string name="ed_format_xml">XML formatieren</string>
+    <string name="ed_format_error">%1$s ist nicht korrekt:\n\n%2$s\n\nZeile %3$d, Spalte %4$d</string>
+    <string name="ed_compare">Zwei Tabs vergleichen</string>
+    <string name="ed_compare_with">Vergleichen: %1$s ↔ %2$s</string>
+    <string name="ed_compare_hint">Zweiten Tab mit Strg+Klick markieren oder lange auf einen anderen Tab tippen</string>
+    <string name="ed_compare_none">keine Unterschiede</string>
+    <string name="ed_compare_one">1 geänderte Zeile</string>
+    <string name="ed_compare_count">%1$d geänderte Zeilen</string>
+    <string name="ed_compare_too_many">Zu viele Unterschiede für einen sinnvollen Vergleich.</string>
+    <string name="ed_compare_only">Nur Unterschiede</string>
 </resources>

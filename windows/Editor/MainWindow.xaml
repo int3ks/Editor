@@ -88,6 +88,7 @@
                 <MenuItem Header="Suchen…" InputGestureText="Strg+F" Click="Find_Click" />
                 <MenuItem Header="Weitersuchen" InputGestureText="F3" Click="FindNext_Click" />
                 <MenuItem Header="Rückwärts suchen" InputGestureText="Shift+F3" Click="FindPrev_Click" />
+                <MenuItem Header="Alle suchen…" InputGestureText="Strg+Shift+F" Click="FindAll_Click" />
                 <MenuItem Header="Gehe zu Zeile…" InputGestureText="Strg+G" Click="Goto_Click" />
             </MenuItem>
             <MenuItem Header="_Ansicht" x:Name="MenuView" SubmenuOpened="MenuView_Opened">
@@ -97,6 +98,12 @@
                 <MenuItem Header="Größer" InputGestureText="Strg++" Click="Bigger_Click" />
                 <MenuItem Header="Kleiner" InputGestureText="Strg+-" Click="Smaller_Click" />
                 <MenuItem Header="Standardgröße" InputGestureText="Strg+0" Click="ResetZoom_Click" />
+            </MenuItem>
+            <MenuItem Header="_Tools">
+                <MenuItem Header="JSON formatieren" InputGestureText="Strg+Alt+J" Click="FormatJson_Click" />
+                <MenuItem Header="XML formatieren" InputGestureText="Strg+Alt+X" Click="FormatXml_Click" />
+                <Separator />
+                <MenuItem Header="Zwei Tabs vergleichen" Click="CompareMenu_Click" />
             </MenuItem>
         </Menu>
 
@@ -112,6 +119,22 @@
 
         <TextBlock x:Name="Status" DockPanel.Dock="Bottom" Background="#FF007ACC" Foreground="White"
                    FontSize="12" Padding="10,4" FontFamily="Segoe UI" />
+
+        <!-- Alle suchen: Trefferliste, Klick springt zur Stelle -->
+        <Border x:Name="ResultsPanel" DockPanel.Dock="Bottom" Background="#FF252526" Visibility="Collapsed"
+                BorderBrush="#FF3F3F46" BorderThickness="0,1,0,0">
+            <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Background="{StaticResource BarBrush}">
+                    <TextBlock DockPanel.Dock="Right" Text="✕" Foreground="#FF9A9A9A" FontSize="12" Padding="10,4"
+                               Cursor="Hand" MouseLeftButtonUp="ResultsClose_Click" />
+                    <TextBlock x:Name="ResultsTitle" Foreground="{StaticResource BarText}" FontSize="12" Padding="10,4" />
+                </DockPanel>
+                <ListBox x:Name="ResultsList" Height="170" Background="#FF1E1E1E" BorderThickness="0"
+                         FontFamily="Consolas" FontSize="13" Foreground="#FFDCDCDC"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         PreviewMouseLeftButtonUp="ResultsList_Click" KeyDown="ResultsList_KeyDown" />
+            </DockPanel>
+        </Border>
 
         <ae:TextEditor x:Name="Ed" FontFamily="Consolas" FontSize="14" ShowLineNumbers="True"
                        HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Padding="4,2,0,0" />

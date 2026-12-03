@@ -42,6 +42,7 @@ namespace InteksEditor
             public DateTime FileTime;    // andere Dateien: Änderungszeit beim Laden/Speichern
             public Border Tab;
             public TextBlock Title;
+            public bool Marked;          // mit Strg+Klick als zweiter Tab zum Vergleichen markiert
         }
 
         private const int MaxBytes = 8 * 1024 * 1024;
@@ -250,7 +251,13 @@ namespace InteksEditor
             sp.Children.Add(title);
             sp.Children.Add(close);
             var tab = new Border { Child = sp, Margin = new Thickness(0, 0, 1, 0), Cursor = Cursors.Hand };
-            tab.MouseLeftButtonUp += (s, e) => { if (e.OriginalSource != close) Select(d); };
+            tab.MouseLeftButtonUp += (s, e) =>
+            {
+                if (e.OriginalSource == close) return;
+                if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control) && d != cur) { d.Marked = !d.Marked; RefreshTabs(); }
+                else Select(d);
+            };
+            tab.MouseRightButtonUp += (s, e) => { e.Handled = true; TabMenu(d); };
             close.MouseLeftButtonUp += (s, e) => { e.Handled = true; CloseDoc(d); };
             tab.MouseDown += (s, e) => { if (e.ChangedButton == MouseButton.Middle) { e.Handled = true; CloseDoc(d); } };
             tab.MouseLeftButtonDown += (s, e) => e.Handled = true; // kein Doppelklick-"Neu" auf Tabs
@@ -295,10 +302,12 @@ namespace InteksEditor
         {
             var active = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
             var inactive = new SolidColorBrush(Color.FromRgb(0x2D, 0x2D, 0x30));
+            var marked = new SolidColorBrush(Color.FromRgb(0x3A, 0x4A, 0x5E));
             foreach (Doc d in docs)
             {
+                if (d == cur) d.Marked = false;
                 d.Title.Text = (d.Dirty ? "*" : "") + DisplayName(d);
-                d.Tab.Background = d == cur ? active : inactive;
+                d.Tab.Background = d == cur ? active : d.Marked ? marked : inactive;
                 d.Title.Foreground = d == cur ? Brushes.White : new SolidColorBrush(Color.FromRgb(0xB0, 0xB0, 0xB0));
                 d.Tab.ToolTip = d.Path ?? System.IO.Path.Combine(notesDir, d.Name);
             }
@@ -512,6 +521,168 @@ namespace InteksEditor
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "Editor"); }
         }
 
+        // ---------------------------------------------------------------- Tools: JSON / XML formatieren
+
+        /// <summary>Markierung (sonst ganzen Tab) formatieren; rückgängig mit Strg+Z. Bei Syntaxfehler Cursor an die Stelle.</summary>
+        private void Format(bool json)
+        {
+            if (cur == null) return;
+            bool sel = Ed.SelectionLength > 0;
+            int start = sel ? Ed.SelectionStart : 0;
+            int len = sel ? Ed.SelectionLength : cur.Document.TextLength;
+            string text = cur.Document.GetText(start, len);
+            string result;
+            try
+            {
+                result = json ? JsonFormat.Format(text) : XmlFormat.Format(text);
+            }
+            catch (SyntaxError ex)
+            {
+                int line = Math.Min(cur.Document.LineCount, cur.Document.GetLineByOffset(start).LineNumber + ex.Line - 1);
+                var dl = cur.Document.GetLineByNumber(line);
+                int col = ex.Line == 1 ? start - dl.Offset + ex.Column : ex.Column;
+                {
+                    Ed.Select(Math.Min(dl.EndOffset, dl.Offset + Math.Max(0, col - 1)), 0);
+                    Ed.ScrollToLine(line);
+                }
+                MessageBox.Show(this, $"{(json ? "JSON" : "XML")} ist nicht korrekt:\n\n{ex.Message}\n\nZeile {line}, Spalte {col}",
+                    "Editor", MessageBoxButton.OK, MessageBoxImage.Warning);
+                Ed.Focus();
+                return;
+            }
+            if (result == text) return;
+            cur.Document.Replace(start, len, result);
+            Ed.Select(start, sel ? result.Length : 0);
+            Ed.ScrollToLine(cur.Document.GetLineByOffset(start).LineNumber);
+            Ed.Focus();
+        }
+
+        private void FormatJson_Click(object s, RoutedEventArgs e) => Format(true);
+        private void FormatXml_Click(object s, RoutedEventArgs e) => Format(false);
+
+        // ---------------------------------------------------------------- Alle suchen (aktueller Tab)
+
+        private string lastFindAll = "";
+
+        private class Hit
+        {
+            public Doc Doc;
+            public ICSharpCode.AvalonEdit.Document.TextAnchor Anchor; // wandert bei späteren Änderungen mit
+            public int Length;
+        }
+
+        private void FindAll()
+        {
+            if (cur == null) return;
+            string preset = Ed.SelectionLength > 0 && !Ed.SelectedText.Contains('\n') ? Ed.SelectedText : lastFindAll;
+            string q = InputBox.Show(this, "Alle suchen", "Suchen nach (Groß/klein egal):", preset);
+            if (string.IsNullOrEmpty(q)) return;
+            lastFindAll = q;
+            var doc = cur.Document;
+            string t = doc.Text;
+            var items = new List<object>();
+            var hitBg = new SolidColorBrush(Color.FromRgb(0x61, 0x51, 0x1A));
+            var nrFg = new SolidColorBrush(Color.FromRgb(0x85, 0x85, 0x85));
+            int count = 0;
+            for (int i = t.IndexOf(q, StringComparison.OrdinalIgnoreCase); i >= 0 && count < 5000;
+                 i = t.IndexOf(q, i + q.Length, StringComparison.OrdinalIgnoreCase))
+            {
+                count++;
+                var line = doc.GetLineByOffset(i);
+                string lt = doc.GetText(line);
+                int col = i - line.Offset;
+                int from = Math.Max(0, col - 120);
+                int to = Math.Min(lt.Length, col + q.Length + 200);
+                var tb = new TextBlock { TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
+                tb.Inlines.Add(new System.Windows.Documents.Run($"{line.LineNumber,6}: ") { Foreground = nrFg });
+                tb.Inlines.Add(new System.Windows.Documents.Run((from > 0 ? "…" : "") + lt.Substring(from, col - from).TrimStart()));
+                tb.Inlines.Add(new System.Windows.Documents.Run(lt.Substring(col, q.Length)) { Background = hitBg });
+                tb.Inlines.Add(new System.Windows.Documents.Run(lt.Substring(col + q.Length, to - col - q.Length) + (to < lt.Length ? "…" : "")));
+                tb.Tag = new Hit { Doc = cur, Anchor = doc.CreateAnchor(i), Length = q.Length };
+                items.Add(tb);
+            }
+            ResultsList.ItemsSource = items;
+            ResultsTitle.Text = $"{(count >= 5000 ? "über 5000" : count.ToString())} Treffer für „{q}“ in {DisplayName(cur)}";
+            ResultsPanel.Visibility = Visibility.Visible;
+            if (count > 0) { ResultsList.SelectedIndex = 0; ResultsList.Focus(); }
+        }
+
+        private void JumpToHit(object item)
+        {
+            if (!(item is TextBlock tb) || !(tb.Tag is Hit h) || h.Anchor.IsDeleted) return;
+            if (!docs.Contains(h.Doc)) return;
+            if (h.Doc != cur) Select(h.Doc);
+            int off = h.Anchor.Offset;
+            Ed.Select(off, Math.Min(h.Length, cur.Document.TextLength - off));
+            Ed.ScrollToLine(cur.Document.GetLineByOffset(off).LineNumber);
+        }
+
+        private void ResultsList_Click(object sender, MouseButtonEventArgs e)
+        {
+            JumpToHit(ResultsList.SelectedItem);
+            Ed.Focus();
+        }
+
+        private void ResultsList_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter) { JumpToHit(ResultsList.SelectedItem); Ed.Focus(); e.Handled = true; }
+            else if (e.Key == Key.Escape) { ResultsClose_Click(null, null); e.Handled = true; }
+        }
+
+        private void ResultsClose_Click(object sender, MouseButtonEventArgs e)
+        {
+            ResultsPanel.Visibility = Visibility.Collapsed;
+            ResultsList.ItemsSource = null;
+            Ed.Focus();
+        }
+
+        private void FindAll_Click(object s, RoutedEventArgs e) => FindAll();
+
+        // ---------------------------------------------------------------- Zwei Tabs vergleichen
+
+        /// <summary>Rechtsklick auf einen Tab: Vergleichen (aktueller Tab mit Strg+Klick-markiertem oder angeklicktem Tab).</summary>
+        private void TabMenu(Doc d)
+        {
+            var other = docs.FirstOrDefault(x => x.Marked && x != cur) ?? (d != cur ? d : null);
+            var menu = new ContextMenu();
+            var cmp = new MenuItem
+            {
+                Header = other != null ? $"Vergleichen: {DisplayName(cur)} ↔ {DisplayName(other)}" : "Vergleichen (zweiten Tab mit Strg+Klick markieren)",
+                IsEnabled = other != null
+            };
+            cmp.Click += (s, e) => Compare(cur, other);
+            var close = new MenuItem { Header = "Schließen" };
+            close.Click += (s, e) => CloseDoc(d);
+            menu.Items.Add(cmp);
+            menu.Items.Add(close);
+            menu.Background = (Brush)FindResource("BarBrush");
+            menu.BorderBrush = new SolidColorBrush(Color.FromRgb(0x3F, 0x3F, 0x46));
+            menu.PlacementTarget = d.Tab;
+            menu.IsOpen = true;
+        }
+
+        private void CompareMenu_Click(object s, RoutedEventArgs e)
+        {
+            var other = docs.FirstOrDefault(x => x.Marked && x != cur);
+            if (cur == null || other == null)
+            {
+                MessageBox.Show(this, "Zweiten Tab mit Strg+Klick markieren (oder Rechtsklick auf einen anderen Tab → Vergleichen).", "Editor");
+                return;
+            }
+            Compare(cur, other);
+        }
+
+        private void Compare(Doc a, Doc b)
+        {
+            if (a == null || b == null) return;
+            if (docs.IndexOf(a) > docs.IndexOf(b)) (a, b) = (b, a); // links = weiter links in der Tableiste
+            var w = new CompareWindow(this, DisplayName(a), a.Document.Text, DisplayName(b), b.Document.Text, dark, fontSize);
+            w.SourceInitialized += (s, e) => DarkTitleBar(w);
+            foreach (var x in docs) x.Marked = false;
+            RefreshTabs();
+            w.Show();
+        }
+
         // ---------------------------------------------------------------- Statuszeile / Farben
 
         private void UpdateStatus()
@@ -546,11 +717,13 @@ namespace InteksEditor
             Ed.FontSize = fontSize;
         }
 
-        private void DarkTitleBar()
+        private void DarkTitleBar() => DarkTitleBar(this);
+
+        internal static void DarkTitleBar(Window w)
         {
             try
             {
-                var hwnd = new WindowInteropHelper(this).Handle;
+                var hwnd = new WindowInteropHelper(w).Handle;
                 int on = 1;
                 DwmSetWindowAttribute(hwnd, 20, ref on, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
             }
@@ -689,6 +862,9 @@ namespace InteksEditor
                     case Key.O: Open_Click(null, null); e.Handled = true; return;
                     case Key.W: if (cur != null) CloseDoc(cur); e.Handled = true; return;
                     case Key.G: Goto_Click(null, null); e.Handled = true; return;
+                    case Key.F: if (shift) { FindAll(); e.Handled = true; return; } break;
+                    case Key.J: if (alt) { Format(true); e.Handled = true; return; } break;
+                    case Key.X: if (alt) { Format(false); e.Handled = true; return; } break;
                     case Key.Tab:
                     case Key.PageDown:
                     case Key.PageUp:
