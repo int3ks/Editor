@@ -1,0 +1,47 @@
+apply plugin: 'com.android.application'
+
+// Versionsnummer: die GitHub Action übergibt -PbuildNumber=N (Laufnummer) -> versionName 1.N, versionCode 100+N.
+def buildNumber = project.hasProperty('buildNumber') ? project.property('buildNumber').toString().toInteger() : 0
+
+// Signatur: Schlüssel kommt nur aus der Umgebung (CI dekodiert das Secret ANDROID_KEYSTORE_BASE64 in eine Datei).
+// Lokal ohne Schlüssel wird der Release-Build mit dem Debug-Schlüssel signiert (lässt sich nicht als Update
+// über die CI-Version installieren).
+def ksFile = System.getenv('EDITOR_KEYSTORE')
+def ksPass = System.getenv('EDITOR_KEYSTORE_PASSWORD')
+
+android {
+    namespace 'org.inteks.editor'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'org.inteks.editor'
+        minSdk 26
+        targetSdk 34   // 35 würde Edge-to-Edge erzwingen
+        versionCode 100 + buildNumber
+        versionName "1.${buildNumber}"
+    }
+
+    signingConfigs {
+        release {
+            if (ksFile != null && new File(ksFile).exists()) {
+                storeFile file(ksFile)
+                storeType 'pkcs12'
+                storePassword ksPass
+                keyAlias 'editor'
+                keyPassword ksPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig (ksFile != null ? signingConfigs.release : signingConfigs.debug)
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

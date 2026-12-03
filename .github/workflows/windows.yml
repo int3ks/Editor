@@ -1,0 +1,43 @@
+# Editor für Windows: baut bei Änderungen unter windows/ eine einzelne Editor.exe (self-contained, kein .NET nötig)
+# und veröffentlicht sie als Release "windows-v1.N" in diesem Repo.
+name: Windows
+
+on:
+  push:
+    branches: [ master ]
+    paths: [ 'windows/**', '.github/workflows/windows.yml' ]
+  workflow_dispatch:
+
+concurrency:
+  group: windows
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Bauen
+        shell: bash
+        run: |
+          dotnet publish windows/Editor/Editor.csproj -c Release -r win-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true \
+            -p:Version=1.$GITHUB_RUN_NUMBER -o out
+
+      - name: Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="1.$GITHUB_RUN_NUMBER"
+          cp out/Editor.exe "Editor-$V.exe"
+          gh release create "windows-v$V" "Editor-$V.exe" --latest=false \
+            --title "Editor Windows $V" --notes "Build von ${GITHUB_SHA::7}: $(git log -1 --format=%s)"

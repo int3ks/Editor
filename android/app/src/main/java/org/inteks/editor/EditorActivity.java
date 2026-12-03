@@ -1,0 +1,1453 @@
+package org.inteks.editor;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.text.method.ArrowKeyMovementMethod;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Einfacher Texteditor im Notepad++-Stil: Menüleiste, Tabs, Zeilennummern, Statuszeile (Länge, Zeilen, Ln/Col,
+ * Sel, Zeilenende, Kodierung), Strg-Tastenkürzel wie unter Windows, Hell/Dunkel. Öffnet Textdateien aus
+ * Dateimanagern ("Öffnen mit") und speichert dorthin zurück - Kodierung und Zeilenende bleiben erhalten (TextCodec).
+ * Notizen: jeder neue Tab ("neu N") ist eine Datei im OneDrive-Ordner "Editor" - wird automatisch hochgeladen
+ * (1,5 s nach der letzten Änderung) und alle 5 s mit OneDrive abgeglichen (Änderungen vom PC erscheinen live).
+ * Gleichzeitig an zwei Stellen geändert -> die lokale Fassung wird als "… (Konflikt <Gerät>)" gesichert, nichts geht verloren.
+ * Jeder Tab hat ein eigenes CodeEdit (eigener Rückgängig-Verlauf, Cursor, Scrollstand).
+ */
+public class EditorActivity extends Activity {
+
+    private static final int REQ_OPEN = 1, REQ_SAVE_AS = 2, REQ_LOGIN = 3;
+    private static final int MENU_FILE = 100, MENU_EDIT = 101, MENU_SEARCH = 102, MENU_VIEW = 103, MENU_ONEDRIVE = 104;
+    private static final int MAX_BYTES = 8 * 1024 * 1024;
+
+    static class Edit {
+        int start;
+        String before, after;
+        long time;
+    }
+
+    static class Doc {
+        Uri uri;
+        String name;
+        boolean readOnly, dirty, session, muting;
+        long lastCloseRequest;
+        // Notiz im OneDrive-Ordner "Editor": name = Dateiname; itemId/eTag = Stand in OneDrive (null = noch nie hochgeladen)
+        boolean note;
+        String itemId, eTag;
+        String syncedText; // zuletzt mit OneDrive übereinstimmender Text (gegen Schein-Konflikte)
+        int rev; // zählt jede Änderung - Sync übernimmt Ergebnisse nur, wenn seitdem nichts getippt wurde
+        TextCodec codec = new TextCodec();
+        CodeEdit edit;
+        LinearLayout tab;
+        TextView tabTitle;
+        final ArrayList<Edit> undo = new ArrayList<>(), redo = new ArrayList<>();
+    }
+
+    private SharedPreferences prefs;
+    private final List<Doc> docs = new ArrayList<>();
+    private Doc cur;
+    private Doc saveAsDoc;
+    private LinearLayout menuBar, tabBar, findBar;
+    private FrameLayout editors;
+    private TextView status;
+    private EditText findField;
+    private boolean dark, wrap, numbers;
+    private float fontSp;
+    private int newCounter = 1;
+
+    // Farben (applyColors)
+    private int cBg, cText, cGutter, cGutterText, cBar, cBarText, cTab, cTabActive, cStatus, cStatusText, cSel;
+
+    private int dp(float v) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences("editor", MODE_PRIVATE);
+        dark = prefs.getBoolean("dark", true);
+        wrap = prefs.getBoolean("wrap", false);
+        numbers = prefs.getBoolean("numbers", true);
+        fontSp = prefs.getFloat("font", 14f);
+        buildUi();
+        restoreState(); // letzte Tabs (auch ungespeicherte Notizen)
+        handleIntent(getIntent());
+        if (docs.isEmpty()) newDoc();
+        Updater.checkOnStart(this);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        syncHandler.post(syncTick); // sofort abgleichen, dann alle 5 s
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleIntent(intent);
+    }
+
+    // ---------------------------------------------------------------- Oberfläche
+
+    private void buildUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+
+        menuBar = new LinearLayout(this);
+        menuBar.setGravity(Gravity.CENTER_VERTICAL);
+        addMenu(R.string.ed_menu_file, MENU_FILE);
+        addMenu(R.string.ed_menu_edit, MENU_EDIT);
+        addMenu(R.string.ed_menu_search, MENU_SEARCH);
+        addMenu(R.string.ed_menu_view, MENU_VIEW);
+        addMenu(R.string.ed_menu_onedrive, MENU_ONEDRIVE);
+        root.addView(menuBar);
+
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.setFillViewport(true); // Tableiste füllt die Breite -> freie Fläche rechts gehört zur Leiste
+        tabBar = new LinearLayout(this);
+        // Doppelklick/Doppeltipp auf freie Fläche der Tableiste = neue Datei (wie Notepad++)
+        final android.view.GestureDetector dbl = new android.view.GestureDetector(this,
+                new android.view.GestureDetector.SimpleOnGestureListener() {
+                    @Override
+                    public boolean onDown(android.view.MotionEvent e) {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onDoubleTap(android.view.MotionEvent e) {
+                        newDoc();
+                        return true;
+                    }
+                });
+        tabBar.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, android.view.MotionEvent e) {
+                return dbl.onTouchEvent(e);
+            }
+        });
+        hs.addView(tabBar, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(hs);
+
+        findBar = new LinearLayout(this);
+        findBar.setGravity(Gravity.CENTER_VERTICAL);
+        findBar.setPadding(dp(8), dp(2), dp(4), dp(2));
+        findField = new EditText(this);
+        findField.setSingleLine(true);
+        findField.setHint(R.string.ed_find_hint);
+        findField.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        findField.setInputType(InputType.TYPE_CLASS_TEXT);
+        findField.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            public boolean onEditorAction(TextView v, int a, KeyEvent e) {
+                find(true);
+                return true;
+            }
+        });
+        findBar.addView(findField, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        findBar.addView(barButton("▲", new View.OnClickListener() {
+            public void onClick(View v) {
+                find(false);
+            }
+        }));
+        findBar.addView(barButton("▼", new View.OnClickListener() {
+            public void onClick(View v) {
+                find(true);
+            }
+        }));
+        findBar.addView(barButton("✕", new View.OnClickListener() {
+            public void onClick(View v) {
+                findBar.setVisibility(View.GONE);
+                if (cur != null) cur.edit.requestFocus();
+            }
+        }));
+        findBar.setVisibility(View.GONE);
+        root.addView(findBar);
+
+        editors = new FrameLayout(this);
+        root.addView(editors, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        status = new TextView(this);
+        status.setTextSize(12);
+        status.setSingleLine(true);
+        status.setPadding(dp(10), dp(4), dp(10), dp(4));
+        root.addView(status);
+
+        setContentView(root);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        applyColors();
+    }
+
+    private TextView barButton(String text, View.OnClickListener l) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(16);
+        t.setPadding(dp(12), dp(6), dp(12), dp(6));
+        t.setOnClickListener(l);
+        return t;
+    }
+
+    private void addMenu(int label, final int which) {
+        final TextView t = barButton(getString(label), null);
+        t.setTextSize(15);
+        t.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                showMenu(t, which);
+            }
+        });
+        menuBar.addView(t);
+    }
+
+    private void applyColors() {
+        // Leisten (Menü, Tabs, Suche, Status) immer dunkel; "hell" betrifft nur den Textbereich
+        cBar = 0xFF2D2D30; cBarText = 0xFFE0E0E0; cTab = 0xFF2D2D30; cTabActive = 0xFF1E1E1E;
+        cStatus = 0xFF007ACC; cStatusText = 0xFFFFFFFF;
+        if (dark) {
+            cBg = 0xFF1E1E1E; cText = 0xFFDCDCDC; cGutter = 0xFF252526; cGutterText = 0xFF858585; cSel = 0xFF264F78;
+        } else {
+            cBg = 0xFFFFFFFF; cText = 0xFF000000; cGutter = 0xFFE4E4E4; cGutterText = 0xFF808080; cSel = 0xFFC0DCF3;
+        }
+        getWindow().setStatusBarColor(cBar);
+        getWindow().setNavigationBarColor(cStatus);
+        menuBar.setBackgroundColor(cBar);
+        for (int i = 0; i < menuBar.getChildCount(); i++) ((TextView) menuBar.getChildAt(i)).setTextColor(cBarText);
+        ((View) tabBar.getParent()).setBackgroundColor(cBar);
+        findBar.setBackgroundColor(cBar);
+        findField.setTextColor(cBarText);
+        findField.setHintTextColor(0xFF9A9A9A);
+        for (int i = 1; i < findBar.getChildCount(); i++) ((TextView) findBar.getChildAt(i)).setTextColor(cBarText);
+        editors.setBackgroundColor(cBg);
+        status.setBackgroundColor(cStatus);
+        status.setTextColor(cStatusText);
+        for (Doc d : docs) styleEdit(d.edit);
+        refreshTabs();
+    }
+
+    private void styleEdit(CodeEdit e) {
+        e.setTextColor(cText);
+        e.setHighlightColor(cSel);
+        e.setGutterColors(cGutter, cGutterText);
+        e.setFontSp(fontSp);
+        e.setLineNumbers(numbers);
+        e.setHorizontallyScrolling(!wrap);
+    }
+
+    // ---------------------------------------------------------------- Tabs / Dokumente
+
+    private Doc addDoc(String name, TextCodec codec, Uri uri, boolean readOnly, boolean session, int index) {
+        final Doc d = new Doc();
+        d.name = name;
+        d.codec = codec;
+        d.uri = uri;
+        d.readOnly = readOnly;
+        d.session = session;
+        d.edit = new CodeEdit(this);
+        styleEdit(d.edit);
+        d.muting = true;
+        d.edit.setText(codec.text);
+        d.muting = false;
+        if (readOnly) {
+            d.edit.setKeyListener(null); // nur lesen, markieren/kopieren geht weiter
+            d.edit.setTextIsSelectable(true);
+            d.edit.setMovementMethod(ArrowKeyMovementMethod.getInstance());
+        }
+        d.edit.listener = new CodeEdit.Listener() {
+            public void onCursorChanged(CodeEdit e) {
+                if (d == cur) updateStatus();
+            }
+        };
+        d.edit.addTextChangedListener(new TextWatcher() {
+            private String before;
+
+            public void beforeTextChanged(CharSequence s, int st, int count, int after) {
+                if (!d.muting) before = s.subSequence(st, st + count).toString();
+            }
+
+            public void onTextChanged(CharSequence s, int st, int beforeCount, int count) {
+                if (d.muting || before == null) return;
+                record(d, st, before, s.subSequence(st, st + count).toString());
+                before = null;
+            }
+
+            public void afterTextChanged(Editable s) {
+                if (d == cur) updateStatus();
+            }
+        });
+        d.edit.setVisibility(View.GONE);
+        editors.addView(d.edit, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        d.tab = new LinearLayout(this);
+        d.tab.setGravity(Gravity.CENTER_VERTICAL);
+        d.tabTitle = new TextView(this);
+        d.tabTitle.setTextSize(14);
+        d.tabTitle.setSingleLine(true);
+        d.tabTitle.setPadding(dp(12), dp(7), dp(4), dp(7));
+        d.tabTitle.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                select(d);
+            }
+        });
+        TextView close = new TextView(this);
+        close.setText("✕");
+        close.setTextSize(13);
+        close.setPadding(dp(6), dp(7), dp(10), dp(7));
+        close.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                closeDoc(d);
+            }
+        });
+        // mittlere Maustaste auf dem Tab = schließen (wie Notepad++/Browser)
+        View.OnTouchListener middle = new View.OnTouchListener() {
+            public boolean onTouch(View v, android.view.MotionEvent e) {
+                if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                        && (e.getButtonState() & android.view.MotionEvent.BUTTON_TERTIARY) != 0) {
+                    middleClose(d);
+                    return true;
+                }
+                return false;
+            }
+        };
+        View.OnGenericMotionListener middleBtn = new View.OnGenericMotionListener() {
+            public boolean onGenericMotion(View v, android.view.MotionEvent e) {
+                if (e.getActionMasked() == android.view.MotionEvent.ACTION_BUTTON_PRESS
+                        && e.getActionButton() == android.view.MotionEvent.BUTTON_TERTIARY) {
+                    middleClose(d);
+                    return true;
+                }
+                return false;
+            }
+        };
+        for (View v : new View[]{d.tab, d.tabTitle, close}) {
+            v.setOnTouchListener(middle);
+            v.setOnGenericMotionListener(middleBtn);
+        }
+        d.tab.addView(d.tabTitle);
+        d.tab.addView(close);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = dp(1);
+        int pos = index < 0 || index > docs.size() ? docs.size() : index;
+        docs.add(pos, d);
+        tabBar.addView(d.tab, pos, lp);
+        return d;
+    }
+
+    private void select(Doc d) {
+        if (cur != null && cur != d) cur.edit.setVisibility(View.GONE);
+        cur = d;
+        scheduleSave();
+        d.edit.setVisibility(View.VISIBLE);
+        d.edit.requestFocus();
+        refreshTabs();
+        updateStatus();
+        final View tab = d.tab;
+        tab.post(new Runnable() {
+            public void run() {
+                HorizontalScrollView hs = (HorizontalScrollView) tabBar.getParent();
+                if (tab.getLeft() < hs.getScrollX() || tab.getRight() > hs.getScrollX() + hs.getWidth()) {
+                    hs.smoothScrollTo(Math.max(0, tab.getLeft() - hs.getWidth() / 3), 0);
+                }
+            }
+        });
+    }
+
+    private void refreshTabs() {
+        for (Doc d : docs) {
+            d.tabTitle.setText((d.dirty ? "*" : "") + (d.readOnly ? "🔒 " : "") + title(d));
+            d.tab.setBackgroundColor(d == cur ? cTabActive : cTab);
+            d.tabTitle.setTextColor(d == cur ? 0xFFFFFFFF : 0xFFB0B0B0);
+            ((TextView) d.tab.getChildAt(1)).setTextColor(0xFF9A9A9A);
+        }
+    }
+
+    /** Neuer Tab = neue Notiz "neu N.txt" im OneDrive-Ordner (Nummer höher als alle vorhandenen). */
+    private void newDoc() {
+        for (Doc d : docs) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("^\\D*?(\\d+)\\.txt$").matcher(d.name);
+            if (d.note && m.find()) {
+                try {
+                    newCounter = Math.max(newCounter, Integer.parseInt(m.group(1)) + 1);
+                } catch (NumberFormatException ignore) {
+                }
+            }
+        }
+        Doc d = addDoc(getString(R.string.ed_new_name, newCounter++) + ".txt", new TextCodec(), null, false, false, -1);
+        d.note = true;
+        select(d);
+    }
+
+    /** Anzeigename: Notizen ohne ".txt". */
+    private static String title(Doc d) {
+        return d.note && d.name.toLowerCase(Locale.ROOT).endsWith(".txt") ? d.name.substring(0, d.name.length() - 4) : d.name;
+    }
+
+    private void closeDoc(final Doc d) {
+        if (d.note) {
+            if (d.itemId == null && d.edit.length() == 0) { // leer und nie hochgeladen
+                removeDoc(d);
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle(title(d))
+                    .setMessage(R.string.ed_note_delete)
+                    .setPositiveButton(R.string.ed_note_delete_yes, new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface di, int w) {
+                            if (d.itemId != null) pendingDeletes.add(d.itemId + "|" + (d.eTag == null ? "" : d.eTag));
+                            removeDoc(d);
+                            requestSync();
+                        }
+                    })
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
+            return;
+        }
+        if (d.dirty && !d.readOnly) {
+            new AlertDialog.Builder(this)
+                    .setTitle(d.name)
+                    .setMessage(R.string.ed_save_changes)
+                    .setPositiveButton(R.string.ed_save, new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface di, int w) {
+                            save(d);
+                        }
+                    })
+                    .setNeutralButton(R.string.ed_discard, new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface di, int w) {
+                            removeDoc(d);
+                        }
+                    })
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
+        } else {
+            removeDoc(d);
+        }
+    }
+
+    /** Mittlere Maustaste kann als Touch- und als Button-Ereignis ankommen -> nur einmal schließen. */
+    private void middleClose(Doc d) {
+        long now = System.currentTimeMillis();
+        if (now - d.lastCloseRequest < 500) return;
+        d.lastCloseRequest = now;
+        closeDoc(d);
+    }
+
+    private void removeDoc(Doc d) {
+        scheduleSave();
+        int i = docs.indexOf(d);
+        docs.remove(d);
+        tabBar.removeView(d.tab);
+        editors.removeView(d.edit);
+        if (cur == d) {
+            cur = null;
+            if (docs.isEmpty()) newDoc();
+            else select(docs.get(Math.max(0, Math.min(i, docs.size() - 1))));
+        }
+    }
+
+    private void markDirty(Doc d, boolean dirty) {
+        if (d.dirty == dirty) return;
+        d.dirty = dirty;
+        refreshTabs();
+        scheduleSave();
+    }
+
+    @Override
+    public void onBackPressed() {
+        for (Doc d : docs) {
+            if (d.dirty && !d.readOnly) {
+                new AlertDialog.Builder(this)
+                        .setMessage(R.string.ed_unsaved_exit)
+                        .setPositiveButton(R.string.ed_discard, new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface di, int w) {
+                                finish();
+                            }
+                        })
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show();
+                return;
+            }
+        }
+        super.onBackPressed();
+    }
+
+    // ---------------------------------------------------------------- Tabs merken (auch nach "Beenden erzwingen")
+
+    private final android.os.Handler saveHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean restoring;
+    private final Runnable saveRunnable = new Runnable() {
+        public void run() {
+            saveStateNow();
+        }
+    };
+
+    private java.io.File stateFile() {
+        return new java.io.File(getFilesDir(), "editor_state.json");
+    }
+
+    /** Zustand 0,8 s nach der letzten Änderung sichern (beim Tippen also laufend). */
+    private void scheduleSave() {
+        if (restoring) return;
+        saveHandler.removeCallbacks(saveRunnable);
+        saveHandler.postDelayed(saveRunnable, 800);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        saveHandler.removeCallbacks(saveRunnable);
+        saveStateNow();
+    }
+
+    /**
+     * Alle Tabs mit Text (auch ungespeicherte neue Tabs und die zwischengespeicherte Notepad++-Session) als JSON in
+     * die App-Dateien. Inhalt wird im UI-Thread eingesammelt, geschrieben im Hintergrund (erst .tmp, dann umbenennen).
+     */
+    private void saveStateNow() {
+        if (restoring) return;
+        final String json;
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray();
+            for (Doc d : docs) {
+                JSONObject o = new JSONObject();
+                o.put("name", d.name);
+                if (d.uri != null) o.put("uri", d.uri.toString());
+                o.put("dirty", d.dirty);
+                o.put("readOnly", d.readOnly);
+                o.put("session", d.session);
+                o.put("text", d.edit.getText().toString());
+                o.put("charset", d.codec.charset.name());
+                o.put("bom", d.codec.bom);
+                o.put("lineEnd", d.codec.lineEnd);
+                o.put("sel", d.edit.getSelectionEnd());
+                o.put("note", d.note);
+                if (d.itemId != null) o.put("itemId", d.itemId);
+                if (d.eTag != null) o.put("eTag", d.eTag);
+                if (d.syncedText != null) o.put("syncedText", d.syncedText);
+                arr.put(o);
+            }
+            JSONObject root = new JSONObject();
+            root.put("docs", arr);
+            root.put("active", docs.indexOf(cur));
+            root.put("newCounter", newCounter);
+            root.put("pendingDeletes", new org.json.JSONArray(pendingDeletes));
+            json = root.toString();
+        } catch (Exception e) {
+            return;
+        }
+        final java.io.File file = stateFile();
+        new Thread(new Runnable() {
+            public void run() {
+                synchronized (EditorActivity.class) {
+                    java.io.File tmp = new java.io.File(file.getPath() + ".tmp");
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                        out.write(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        out.getFD().sync();
+                    } catch (Exception e) {
+                        return;
+                    }
+                    if (!tmp.renameTo(file)) tmp.delete();
+                }
+            }
+        }).start();
+    }
+
+    private void restoreState() {
+        java.io.File f = stateFile();
+        if (!f.exists()) return;
+        restoring = true;
+        try {
+            byte[] b;
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                b = OneDrive.readAll(in);
+            }
+            JSONObject root = new JSONObject(new String(b, java.nio.charset.StandardCharsets.UTF_8));
+            newCounter = Math.max(newCounter, root.optInt("newCounter", 1));
+            org.json.JSONArray arr = root.optJSONArray("docs");
+            for (int i = 0; arr != null && i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                TextCodec c = new TextCodec();
+                c.text = o.optString("text", "");
+                try {
+                    c.charset = java.nio.charset.Charset.forName(o.optString("charset", "UTF-8"));
+                } catch (Exception ignore) {
+                }
+                c.bom = o.optBoolean("bom", false);
+                c.lineEnd = o.optString("lineEnd", TextCodec.CRLF);
+                String u = o.optString("uri", null);
+                Uri uri = u != null ? Uri.parse(u) : null;
+                Doc d = addDoc(o.optString("name", "?"), c, uri, o.optBoolean("readOnly"), o.optBoolean("session"), -1);
+                d.dirty = o.optBoolean("dirty");
+                d.note = o.optBoolean("note");
+                d.itemId = o.optString("itemId", null);
+                d.eTag = o.optString("eTag", null);
+                d.syncedText = o.optString("syncedText", null);
+                int sel = Math.min(o.optInt("sel", 0), d.edit.length());
+                d.edit.setSelection(Math.max(0, sel));
+                if (uri != null && !d.dirty) reloadIfChanged(d); // unveränderte Datei: frischen Stand holen
+            }
+            org.json.JSONArray pd = root.optJSONArray("pendingDeletes");
+            for (int i = 0; pd != null && i < pd.length(); i++) pendingDeletes.add(pd.getString(i));
+            int active = root.optInt("active", 0);
+            if (!docs.isEmpty()) select(docs.get(Math.max(0, Math.min(active, docs.size() - 1))));
+        } catch (Exception ignore) {
+            // kaputte Datei: mit leerem Editor weitermachen
+        } finally {
+            restoring = false;
+        }
+        refreshTabs();
+    }
+
+    /** Gespeicherte Datei neu einlesen (falls sie anderswo geändert wurde); klappt das nicht, bleibt der Zwischenstand. */
+    private void reloadIfChanged(final Doc d) {
+        new Thread(new Runnable() {
+            public void run() {
+                final TextCodec c;
+                try (InputStream in = getContentResolver().openInputStream(d.uri)) {
+                    byte[] b = OneDrive.readAll(in);
+                    if (b.length == 0 || b.length > MAX_BYTES) return;
+                    c = TextCodec.decode(b);
+                } catch (Exception e) {
+                    return; // z.B. Leserecht nach Neustart weg - Zwischenstand behalten
+                }
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!docs.contains(d) || d.dirty || c.text.equals(d.edit.getText().toString())) return;
+                        d.codec = c;
+                        d.muting = true;
+                        int sel = Math.min(d.edit.getSelectionEnd(), c.text.length());
+                        d.edit.setText(c.text);
+                        d.edit.setSelection(Math.max(0, sel));
+                        d.muting = false;
+                        d.undo.clear();
+                        d.redo.clear();
+                        if (d == cur) updateStatus();
+                        scheduleSave();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    // ---------------------------------------------------------------- Rückgängig / Wiederholen
+
+    private void record(Doc d, int start, String before, String after) {
+        if (before.equals(after)) return;
+        long now = System.currentTimeMillis();
+        d.redo.clear();
+        Edit last = d.undo.isEmpty() ? null : d.undo.get(d.undo.size() - 1);
+        boolean recent = last != null && now - last.time < 1500 && after.indexOf('\n') < 0;
+        if (recent && before.isEmpty() && last.before.isEmpty() && start == last.start + last.after.length()) {
+            last.after += after; // weitertippen
+        } else if (recent && start == last.start && before.equals(last.after)) {
+            last.after = after; // Tastatur ersetzt das gerade getippte Wort (Vorschlag/Korrektur)
+        } else if (recent && after.isEmpty() && last.after.isEmpty() && start + before.length() == last.start) {
+            last.start = start; // weiter löschen (Rücktaste)
+            last.before = before + last.before;
+        } else {
+            Edit e = new Edit();
+            e.start = start;
+            e.before = before;
+            e.after = after;
+            d.undo.add(e);
+            if (d.undo.size() > 1000) d.undo.remove(0);
+            last = e;
+        }
+        last.time = now;
+        d.rev++;
+        markDirty(d, true);
+        scheduleSave();
+        if (d.note) requestUpload();
+    }
+
+    private void undo(Doc d, boolean redo) {
+        List<Edit> from = redo ? d.redo : d.undo, to = redo ? d.undo : d.redo;
+        if (d.readOnly || from.isEmpty()) return;
+        Edit e = from.remove(from.size() - 1);
+        String remove = redo ? e.before : e.after, insert = redo ? e.after : e.before;
+        d.muting = true;
+        try {
+            d.edit.getText().replace(e.start, Math.min(d.edit.length(), e.start + remove.length()), insert);
+            d.edit.setSelection(Math.min(d.edit.length(), e.start + insert.length()));
+        } finally {
+            d.muting = false;
+        }
+        e.time = 0; // nicht mit der nächsten Eingabe zusammenfassen
+        to.add(e);
+        d.rev++;
+        markDirty(d, true);
+        scheduleSave();
+        if (d.note) requestUpload();
+    }
+
+    // ---------------------------------------------------------------- Öffnen / Speichern
+
+    private void handleIntent(Intent i) {
+        if (i == null || i.getData() == null) return;
+        if (!Intent.ACTION_VIEW.equals(i.getAction()) && !Intent.ACTION_EDIT.equals(i.getAction())) return;
+        openUri(i.getData());
+    }
+
+    private void openUri(final Uri uri) {
+        for (Doc d : docs) {
+            if (uri.equals(d.uri)) {
+                select(d);
+                return;
+            }
+        }
+        new Thread(new Runnable() {
+            public void run() {
+                String err = null;
+                TextCodec codec = null;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    byte[] b = OneDrive.readAll(in);
+                    if (b.length > MAX_BYTES) err = getString(R.string.ed_too_large);
+                    else codec = TextCodec.decode(b);
+                } catch (Exception e) {
+                    err = e.getMessage();
+                }
+                final String error = err;
+                final TextCodec c = codec;
+                final String name = displayName(uri);
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (error != null) {
+                            Toast.makeText(EditorActivity.this, getString(R.string.ed_open_failed, error),
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        dropUntouchedNew();
+                        select(addDoc(name, c, uri, false, false, -1));
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** Leeren, unveränderten "neu 1"-Tab vom Start entfernen, wenn etwas Richtiges geöffnet wird. */
+    private void dropUntouchedNew() {
+        for (Doc d : new ArrayList<>(docs)) {
+            if (d.uri == null && !d.session && !d.dirty && d.itemId == null && d.edit.length() == 0) {
+                docs.remove(d);
+                tabBar.removeView(d.tab);
+                editors.removeView(d.edit);
+                if (cur == d) cur = null;
+            }
+        }
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (Exception ignore) {
+        }
+        String s = uri.getLastPathSegment();
+        if (s == null) return "?";
+        int i = s.lastIndexOf('/');
+        return i >= 0 ? s.substring(i + 1) : s;
+    }
+
+    private void save(final Doc d) {
+        if (d.note) { // Notizen speichern sich selbst (OneDrive) - Strg+S lädt nur sofort hoch
+            requestSync();
+            return;
+        }
+        if (d.readOnly || d.uri == null) {
+            saveAs(d);
+            return;
+        }
+        final byte[] data = d.codec.encode(d.edit.getText().toString());
+        new Thread(new Runnable() {
+            public void run() {
+                String err = null;
+                try {
+                    write(d.uri, data);
+                } catch (Exception e) {
+                    err = e.getMessage() == null ? e.toString() : e.getMessage();
+                }
+                final String error = err;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (error == null) {
+                            markDirty(d, false);
+                        } else {
+                            Toast.makeText(EditorActivity.this, getString(R.string.ed_save_failed, error),
+                                    Toast.LENGTH_LONG).show();
+                            saveAs(d); // z.B. Datei nur zum Lesen freigegeben
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void write(Uri uri, byte[] data) throws Exception {
+        OutputStream out;
+        try {
+            out = getContentResolver().openOutputStream(uri, "wt");
+        } catch (Exception e) {
+            out = getContentResolver().openOutputStream(uri, "w");
+        }
+        if (out == null) throw new java.io.IOException("no output stream");
+        try (OutputStream o = out) {
+            o.write(data);
+        }
+    }
+
+    private void saveAs(Doc d) {
+        saveAsDoc = d;
+        String name = d.name.contains(".") ? d.name : d.name + ".txt";
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/plain").putExtra(Intent.EXTRA_TITLE, name);
+        try {
+            startActivityForResult(i, REQ_SAVE_AS);
+        } catch (Exception e) {
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void openPicker() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try {
+            startActivityForResult(i, REQ_OPEN);
+        } catch (Exception e) {
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_LOGIN) {
+            if (res == RESULT_OK) {
+                Toast.makeText(this, R.string.ed_sync_on, Toast.LENGTH_LONG).show();
+                requestSync();
+            }
+            return;
+        }
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        try {
+            getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Exception ignore) {
+        }
+        if (req == REQ_OPEN) {
+            openUri(uri);
+        } else if (req == REQ_SAVE_AS && saveAsDoc != null && docs.contains(saveAsDoc) && saveAsDoc.note) {
+            // Notiz bleibt Notiz - "Speichern unter" legt nur eine Kopie als Datei ab
+            final byte[] copy = saveAsDoc.codec.encode(saveAsDoc.edit.getText().toString());
+            final Uri target = uri;
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        write(target, copy);
+                        toast(getString(R.string.ed_copy_saved, displayName(target)));
+                    } catch (Exception e) {
+                        toast(getString(R.string.ed_save_failed, String.valueOf(e.getMessage())));
+                    }
+                }
+            }).start();
+        } else if (req == REQ_SAVE_AS && saveAsDoc != null && docs.contains(saveAsDoc)) {
+            Doc d = saveAsDoc;
+            d.uri = uri;
+            d.name = displayName(uri);
+            if (d.readOnly) { // Session-Tab wird eine normale, bearbeitbare Datei
+                d.readOnly = false;
+                d.session = false;
+                d.edit.setKeyListener(android.text.method.TextKeyListener.getInstance());
+                d.edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+                d.edit.setHorizontallyScrolling(!wrap);
+            }
+            save(d);
+            refreshTabs();
+            scheduleSave();
+        }
+    }
+
+    // ---------------------------------------------------------------- Notizen mit OneDrive abgleichen
+
+    private final android.os.Handler syncHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final java.util.concurrent.ExecutorService syncExec = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.Set<String> pendingDeletes = new java.util.LinkedHashSet<>(); // "itemId|eTag"
+    private boolean syncRunning, syncAgain;
+    private String lastSyncError;
+
+    private final Runnable syncTick = new Runnable() {
+        public void run() {
+            syncHandler.removeCallbacks(this);
+            startSync();
+            syncHandler.postDelayed(this, 5000);
+        }
+    };
+
+    private final Runnable uploadRunnable = new Runnable() {
+        public void run() {
+            startSync();
+        }
+    };
+
+    /** 1,5 s nach der letzten Änderung hochladen. */
+    private void requestUpload() {
+        syncHandler.removeCallbacks(uploadRunnable);
+        syncHandler.postDelayed(uploadRunnable, 1500);
+    }
+
+    private void requestSync() {
+        syncHandler.removeCallbacks(uploadRunnable);
+        startSync();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        syncHandler.removeCallbacks(syncTick);
+        startSync(); // ungeschriebene Änderungen noch hochladen
+    }
+
+    static class Snap {
+        Doc doc;
+        int rev;
+        String name, itemId, eTag;
+        byte[] data;      // nur wenn hochgeladen werden soll
+        String text;
+        String newItemId, newETag; // Ergebnis des Hochladens
+        boolean uploaded, conflict;
+    }
+
+    static class Remote {
+        String id, name, eTag;
+        TextCodec codec; // nur wenn heruntergeladen
+    }
+
+    /** Abgleich: im UI-Thread Stand einsammeln, im Hintergrund hoch-/runterladen, im UI-Thread anwenden. */
+    private void startSync() {
+        if (!OneDrive.isLoggedIn(this)) return;
+        if (syncRunning) {
+            syncAgain = true;
+            return;
+        }
+        syncRunning = true;
+        syncAgain = false;
+        final List<Snap> snaps = new ArrayList<>();
+        for (Doc d : docs) {
+            if (!d.note) continue;
+            Snap sn = new Snap();
+            sn.doc = d;
+            sn.rev = d.rev;
+            sn.name = d.name;
+            sn.itemId = d.itemId;
+            sn.eTag = d.eTag;
+            if (d.dirty) {
+                sn.text = d.edit.getText().toString();
+                sn.data = d.codec.encode(sn.text);
+            }
+            snaps.add(sn);
+        }
+        final List<String> deletes = new ArrayList<>(pendingDeletes);
+        syncExec.execute(new Runnable() {
+            public void run() {
+                String error = null;
+                List<Remote> remote = null;
+                List<String> deleted = new ArrayList<>();
+                try {
+                    String folder = OneDrive.notesFolder(EditorActivity.this);
+                    for (String del : deletes) {
+                        String[] p = del.split("\\|", 2);
+                        OneDrive.Resp r = OneDrive.delete(EditorActivity.this, p[0], p.length > 1 && !p[1].isEmpty() ? p[1] : null);
+                        if (r.code < 400 || r.code == 404 || r.code == 412) deleted.add(del); // 412: woanders geändert -> bleibt
+                    }
+                    for (Snap sn : snaps) {
+                        if (sn.data == null) continue;
+                        OneDrive.Resp r = OneDrive.upload(EditorActivity.this, folder, sn.name, sn.data, sn.eTag);
+                        if (r.code == 200 || r.code == 201) {
+                            JSONObject j = r.json();
+                            sn.newItemId = j.optString("id", sn.itemId);
+                            sn.newETag = j.optString("eTag", null);
+                            sn.uploaded = true;
+                        } else if (r.code == 409 || r.code == 412) {
+                            sn.conflict = true; // woanders geändert bzw. Name schon vergeben
+                        } else if (r.code == 404 && sn.eTag != null) {
+                            sn.conflict = true; // woanders gelöscht -> neu anlegen
+                        } else {
+                            throw new java.io.IOException("Upload " + sn.name + ": HTTP " + r.code);
+                        }
+                    }
+                    java.util.Map<String, String> known = new java.util.HashMap<>();
+                    for (Snap sn : snaps) {
+                        String id = sn.uploaded ? sn.newItemId : sn.itemId;
+                        if (id != null) known.put(id, sn.uploaded ? sn.newETag : sn.eTag);
+                    }
+                    remote = new ArrayList<>();
+                    for (JSONObject o : OneDrive.children(EditorActivity.this, folder)) {
+                        if (o == null || !o.has("file")) continue;
+                        Remote r = new Remote();
+                        r.id = o.optString("id");
+                        r.name = o.optString("name");
+                        r.eTag = o.optString("eTag");
+                        if (r.name.startsWith(".")) continue;
+                        if (!r.eTag.equals(known.get(r.id))) {
+                            byte[] b = OneDrive.download(EditorActivity.this, r.id);
+                            if (b.length > MAX_BYTES) continue;
+                            r.codec = TextCodec.decode(b);
+                        }
+                        remote.add(r);
+                    }
+                } catch (Exception e) {
+                    error = String.valueOf(e.getMessage());
+                    if (error.contains("HTTP 404")) OneDrive.forgetNotesFolder(EditorActivity.this);
+                }
+                final String err = error;
+                final List<Remote> rem = remote;
+                final List<String> del = deleted;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        syncRunning = false;
+                        applySync(snaps, rem, del, err);
+                        if (syncAgain) startSync();
+                    }
+                });
+            }
+        });
+    }
+
+    private void applySync(List<Snap> snaps, List<Remote> remote, List<String> deleted, String err) {
+        pendingDeletes.removeAll(deleted);
+        if (err != null) {
+            if (!err.equals(lastSyncError) && !err.contains("not_logged_in")) {
+                Toast.makeText(this, getString(R.string.ed_sync_failed, err.length() > 160 ? err.substring(0, 160) : err),
+                        Toast.LENGTH_LONG).show();
+            }
+            lastSyncError = err;
+        } else {
+            lastSyncError = null;
+        }
+        boolean changed = false;
+        // 1) Ergebnis des Hochladens
+        for (Snap sn : snaps) {
+            Doc d = sn.doc;
+            if (!docs.contains(d) || !sn.uploaded) continue;
+            d.itemId = sn.newItemId;
+            d.eTag = sn.newETag;
+            d.syncedText = sn.text;
+            if (d.rev == sn.rev) markDirty(d, false);
+            changed = true;
+        }
+        if (remote == null) {
+            if (changed) scheduleSave();
+            return;
+        }
+        // 2) Stand in OneDrive übernehmen
+        java.util.Set<String> remoteIds = new java.util.HashSet<>();
+        for (Remote r : remote) {
+            remoteIds.add(r.id);
+            Doc d = null;
+            for (Doc x : docs) if (x.note && r.id.equals(x.itemId)) d = x;
+            if (d == null) {
+                for (Doc x : docs) {
+                    if (x.note && x.itemId == null && x.name.equalsIgnoreCase(r.name)) d = x;
+                }
+                if (d != null && d.edit.length() > 0) { // gleicher Name, lokal neu -> lokale Fassung umbenennen
+                    d.name = conflictName(d.name);
+                    d = null;
+                } else if (d != null) { // leerer lokaler Tab gleichen Namens -> einfach übernehmen
+                    d.itemId = r.id;
+                }
+            }
+            if (d == null) {
+                if (r.codec == null) continue;
+                Doc n = addDoc(r.name, r.codec, null, false, false, -1);
+                n.note = true;
+                n.itemId = r.id;
+                n.eTag = r.eTag;
+                n.syncedText = r.codec.text;
+                changed = true;
+                continue;
+            }
+            if (r.eTag.equals(d.eTag) || r.codec == null) {
+                if (!r.name.equals(d.name)) { d.name = r.name; changed = true; } // woanders umbenannt
+                continue;
+            }
+            if (r.codec.text.equals(d.syncedText)) { // nur neuer eTag, Inhalt gleich (z. B. eigenes Hochladen)
+                d.eTag = r.eTag;
+                d.itemId = r.id;
+                continue;
+            }
+            if (!d.dirty) { // woanders geändert, hier nichts offen -> übernehmen
+                replaceText(d, r.codec);
+                d.name = r.name;
+                d.eTag = r.eTag;
+                d.syncedText = r.codec.text;
+            } else { // hier und dort geändert -> lokale Fassung als Konfliktkopie, OneDrive-Fassung übernehmen
+                d.name = conflictName(d.name);
+                d.itemId = null;
+                d.eTag = null;
+                Doc n = addDoc(r.name, r.codec, null, false, false, docs.indexOf(d));
+                n.note = true;
+                n.itemId = r.id;
+                n.eTag = r.eTag;
+                n.syncedText = r.codec.text;
+                Toast.makeText(this, getString(R.string.ed_conflict, title(d)), Toast.LENGTH_LONG).show();
+                requestUpload();
+            }
+            changed = true;
+        }
+        // 3) woanders gelöscht
+        for (Doc d : new ArrayList<>(docs)) {
+            if (!d.note || d.itemId == null || remoteIds.contains(d.itemId)) continue;
+            if (!d.dirty) {
+                docs.remove(d);
+                tabBar.removeView(d.tab);
+                editors.removeView(d.edit);
+                if (cur == d) cur = null;
+            } else {
+                d.itemId = null; // hier geändert -> neu anlegen
+                d.eTag = null;
+                requestUpload();
+            }
+            changed = true;
+        }
+        for (Snap sn : snaps) if (sn.conflict && docs.contains(sn.doc) && sn.doc.dirty) requestUpload();
+        if (changed) {
+            if (cur == null) {
+                if (docs.isEmpty()) newDoc();
+                else select(docs.get(0));
+            }
+            refreshTabs();
+            updateStatus();
+            scheduleSave();
+        }
+    }
+
+    private void replaceText(Doc d, TextCodec c) {
+        d.codec = c;
+        d.muting = true;
+        int sel = Math.min(d.edit.getSelectionEnd(), c.text.length());
+        int scroll = d.edit.getScrollY();
+        d.edit.setText(c.text);
+        d.edit.setSelection(Math.max(0, sel));
+        d.edit.scrollTo(d.edit.getScrollX(), scroll);
+        d.muting = false;
+        d.undo.clear();
+        d.redo.clear();
+        d.dirty = false;
+    }
+
+    private String conflictName(String name) {
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name, ext = dot > 0 ? name.substring(dot) : "";
+        String n = base + " (Konflikt " + Build.MODEL + ")" + ext;
+        for (int i = 2; nameTaken(n); i++) n = base + " (Konflikt " + Build.MODEL + " " + i + ")" + ext;
+        return n;
+    }
+
+    private boolean nameTaken(String n) {
+        for (Doc d : docs) if (d.note && d.name.equalsIgnoreCase(n)) return true;
+        return false;
+    }
+
+    private void renameNote(final Doc d) {
+        final EditText in = new EditText(this);
+        in.setSingleLine(true);
+        in.setText(title(d));
+        in.selectAll();
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.ed_rename)
+                .setView(in)
+                .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        String n = in.getText().toString().trim().replaceAll("[\\\\/:*?\"<>|]", "_");
+                        if (n.isEmpty()) return;
+                        if (!n.contains(".")) n += ".txt";
+                        if (n.equalsIgnoreCase(d.name) || nameTaken(n)) return;
+                        // OneDrive: unter neuem Namen neu anlegen, alte Datei löschen
+                        if (d.itemId != null) pendingDeletes.add(d.itemId + "|");
+                        d.name = n;
+                        d.itemId = null;
+                        d.eTag = null;
+                        d.rev++;
+                        d.dirty = true;
+                        refreshTabs();
+                        scheduleSave();
+                        requestSync();
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void toast(final String s) {
+        runOnUiThread(new Runnable() {
+            public void run() {
+                Toast.makeText(EditorActivity.this, s, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- Suchen
+
+    private void showFind() {
+        findBar.setVisibility(View.VISIBLE);
+        if (cur != null && cur.edit.hasSelection()) {
+            int a = Math.min(cur.edit.getSelectionStart(), cur.edit.getSelectionEnd());
+            int b = Math.max(cur.edit.getSelectionStart(), cur.edit.getSelectionEnd());
+            String sel = cur.edit.getText().subSequence(a, b).toString();
+            if (sel.indexOf('\n') < 0) findField.setText(sel);
+        }
+        findField.requestFocus();
+        findField.selectAll();
+    }
+
+    private void find(boolean forward) {
+        String q = findField.getText().toString().toLowerCase(Locale.ROOT);
+        if (q.isEmpty() || cur == null) {
+            showFind();
+            return;
+        }
+        String t = cur.edit.getText().toString().toLowerCase(Locale.ROOT);
+        int a = Math.min(cur.edit.getSelectionStart(), cur.edit.getSelectionEnd());
+        int b = Math.max(cur.edit.getSelectionStart(), cur.edit.getSelectionEnd());
+        int i = forward ? t.indexOf(q, Math.max(0, b)) : t.lastIndexOf(q, Math.max(-1, a - 1));
+        if (i < 0) i = forward ? t.indexOf(q) : t.lastIndexOf(q); // von vorn/hinten weitersuchen
+        if (i < 0) {
+            Toast.makeText(this, getString(R.string.ed_not_found, findField.getText()), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        cur.edit.requestFocus();
+        cur.edit.setSelection(i, i + q.length());
+    }
+
+    private void gotoLine() {
+        if (cur == null) return;
+        final EditText in = new EditText(this);
+        in.setInputType(InputType.TYPE_CLASS_NUMBER);
+        in.setHint("1 - " + cur.edit.lineCount());
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.ed_goto)
+                .setView(in)
+                .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        try {
+                            int line = Integer.parseInt(in.getText().toString().trim()) - 1;
+                            cur.edit.requestFocus();
+                            cur.edit.setSelection(cur.edit.lineStart(line));
+                        } catch (Exception ignore) {
+                        }
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    // ---------------------------------------------------------------- Statuszeile
+
+    private void updateStatus() {
+        if (cur == null) return;
+        CodeEdit e = cur.edit;
+        int a = Math.max(0, Math.min(e.getSelectionStart(), e.getSelectionEnd()));
+        int b = Math.max(e.getSelectionStart(), e.getSelectionEnd());
+        int line = e.lineOf(b);
+        int col = b - e.lineStart(line) + 1;
+        int selLines = b > a ? line - e.lineOf(a) + 1 : 0;
+        status.setText(String.format(Locale.ROOT,
+                "length : %,d    lines : %,d    Ln : %d    Col : %d    Sel : %d | %d    %s    %s%s",
+                e.length(), e.lineCount(), line + 1, col, b - a, selLines,
+                cur.codec.lineEndLabel(), cur.codec.charsetLabel(),
+                cur.readOnly ? "    " + getString(R.string.ed_readonly) : ""));
+    }
+
+    // ---------------------------------------------------------------- Menüs
+
+    private static final int M_NEW = 1, M_OPEN = 2, M_SAVE = 3, M_SAVE_AS = 4, M_CLOSE = 5, M_EXIT = 6,
+            M_UNDO = 10, M_REDO = 11, M_ALL = 12, M_EOL = 13,
+            M_FIND = 20, M_NEXT = 21, M_PREV = 22, M_GOTO = 23,
+            M_DARK = 30, M_WRAP = 31, M_NUMBERS = 32, M_BIGGER = 33, M_SMALLER = 34, M_RESET = 35,
+            M_LOGIN = 40, M_SYNC = 41, M_RENAME = 7, M_UPDATE = 50;
+
+    private void showMenu(View anchor, int which) {
+        PopupMenu pm = new PopupMenu(this, anchor);
+        Menu m = pm.getMenu();
+        if (which == MENU_FILE) {
+            add(m, M_NEW, R.string.ed_new, "Strg+N");
+            add(m, M_OPEN, R.string.ed_open, "Strg+O");
+            add(m, M_SAVE, R.string.ed_save, "Strg+S");
+            add(m, M_SAVE_AS, R.string.ed_save_as, "Strg+Alt+S");
+            if (cur != null && cur.note) add(m, M_RENAME, R.string.ed_rename, "F2");
+            add(m, M_CLOSE, R.string.ed_close, "Strg+W");
+            add(m, M_UPDATE, R.string.ed_update_check, null);
+            add(m, M_EXIT, R.string.ed_exit, null);
+        } else if (which == MENU_EDIT) {
+            add(m, M_UNDO, R.string.ed_undo, "Strg+Z");
+            add(m, M_REDO, R.string.ed_redo, "Strg+Y");
+            add(m, M_ALL, R.string.ed_select_all, "Strg+A");
+            m.add(0, M_EOL, 0, getString(R.string.ed_eol, cur != null ? cur.codec.lineEndLabel() : ""));
+        } else if (which == MENU_SEARCH) {
+            add(m, M_FIND, R.string.ed_find, "Strg+F");
+            add(m, M_NEXT, R.string.ed_find_next, "F3");
+            add(m, M_PREV, R.string.ed_find_prev, "Shift+F3");
+            add(m, M_GOTO, R.string.ed_goto, "Strg+G");
+        } else if (which == MENU_VIEW) {
+            add(m, M_DARK, dark ? R.string.ed_light : R.string.ed_dark, null);
+            m.add(0, M_WRAP, 0, R.string.ed_wrap).setCheckable(true).setChecked(wrap);
+            m.add(0, M_NUMBERS, 0, R.string.ed_numbers).setCheckable(true).setChecked(numbers);
+            add(m, M_BIGGER, R.string.ed_bigger, "Strg++");
+            add(m, M_SMALLER, R.string.ed_smaller, "Strg+-");
+            add(m, M_RESET, R.string.ed_reset_zoom, "Strg+0");
+        } else {
+            if (OneDrive.isLoggedIn(this)) add(m, M_SYNC, R.string.ed_sync_now, null);
+            add(m, M_LOGIN, OneDrive.isLoggedIn(this) ? R.string.ed_logout : R.string.ed_login, null);
+        }
+        pm.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+            public boolean onMenuItemClick(MenuItem item) {
+                command(item.getItemId());
+                return true;
+            }
+        });
+        pm.show();
+    }
+
+    private void add(Menu m, int id, int label, String shortcut) {
+        m.add(0, id, 0, shortcut == null ? getString(label)
+                : getString(label) + "      " + shortcut.replace("Strg", getString(R.string.ed_ctrl)));
+    }
+
+    private void command(int id) {
+        switch (id) {
+            case M_NEW: newDoc(); break;
+            case M_OPEN: openPicker(); break;
+            case M_SAVE: if (cur != null) save(cur); break;
+            case M_SAVE_AS: if (cur != null) saveAs(cur); break;
+            case M_CLOSE: if (cur != null) closeDoc(cur); break;
+            case M_EXIT: onBackPressed(); break;
+            case M_UNDO: if (cur != null) undo(cur, false); break;
+            case M_REDO: if (cur != null) undo(cur, true); break;
+            case M_ALL: if (cur != null) cur.edit.selectAll(); break;
+            case M_EOL:
+                if (cur != null && !cur.readOnly) {
+                    cur.codec.lineEnd = TextCodec.CRLF.equals(cur.codec.lineEnd) ? TextCodec.LF : TextCodec.CRLF;
+                    markDirty(cur, true);
+                    updateStatus();
+                }
+                break;
+            case M_FIND: showFind(); break;
+            case M_NEXT: find(true); break;
+            case M_PREV: find(false); break;
+            case M_GOTO: gotoLine(); break;
+            case M_DARK: dark = !dark; prefs.edit().putBoolean("dark", dark).apply(); applyColors(); break;
+            case M_WRAP: wrap = !wrap; prefs.edit().putBoolean("wrap", wrap).apply(); applyColors(); break;
+            case M_NUMBERS: numbers = !numbers; prefs.edit().putBoolean("numbers", numbers).apply(); applyColors(); break;
+            case M_BIGGER: zoom(1); break;
+            case M_SMALLER: zoom(-1); break;
+            case M_RESET: zoom(0); break;
+            case M_SYNC: requestSync(); break;
+            case M_RENAME: if (cur != null && cur.note) renameNote(cur); break;
+            case M_UPDATE: Updater.checkNow(this, true); break;
+            case M_LOGIN:
+                if (OneDrive.isLoggedIn(this)) {
+                    OneDrive.logout(this);
+                    Toast.makeText(this, R.string.ed_logged_out, Toast.LENGTH_SHORT).show();
+                } else {
+                    startActivityForResult(new Intent(this, OneDriveLoginActivity.class), REQ_LOGIN);
+                }
+                break;
+        }
+    }
+
+    private void zoom(int step) {
+        fontSp = step == 0 ? 14f : Math.max(8f, Math.min(40f, fontSp + step));
+        prefs.edit().putFloat("font", fontSp).apply();
+        for (Doc d : docs) d.edit.setFontSp(fontSp);
+    }
+
+    // ---------------------------------------------------------------- Tastenkürzel wie unter Windows
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            int k = e.getKeyCode();
+            boolean shift = e.isShiftPressed();
+            if (e.isCtrlPressed()) {
+                switch (k) {
+                    case KeyEvent.KEYCODE_S:
+                        if (cur != null) {
+                            if (e.isAltPressed() || shift) saveAs(cur);
+                            else save(cur);
+                        }
+                        return true;
+                    case KeyEvent.KEYCODE_N: newDoc(); return true;
+                    case KeyEvent.KEYCODE_O: openPicker(); return true;
+                    case KeyEvent.KEYCODE_W: if (cur != null) closeDoc(cur); return true;
+                    case KeyEvent.KEYCODE_Z: if (cur != null) undo(cur, shift); return true;
+                    case KeyEvent.KEYCODE_Y: if (cur != null) undo(cur, true); return true;
+                    case KeyEvent.KEYCODE_F: showFind(); return true;
+                    case KeyEvent.KEYCODE_G: gotoLine(); return true;
+                    case KeyEvent.KEYCODE_TAB:
+                    case KeyEvent.KEYCODE_PAGE_DOWN:
+                    case KeyEvent.KEYCODE_PAGE_UP:
+                        if (cur != null && docs.size() > 1) {
+                            boolean back = k == KeyEvent.KEYCODE_PAGE_UP || (k == KeyEvent.KEYCODE_TAB && shift);
+                            int i = docs.indexOf(cur) + (back ? -1 : 1);
+                            select(docs.get((i + docs.size()) % docs.size()));
+                        }
+                        return true;
+                    case KeyEvent.KEYCODE_PLUS:
+                    case KeyEvent.KEYCODE_EQUALS:
+                    case KeyEvent.KEYCODE_NUMPAD_ADD: zoom(1); return true;
+                    case KeyEvent.KEYCODE_MINUS:
+                    case KeyEvent.KEYCODE_NUMPAD_SUBTRACT: zoom(-1); return true;
+                    case KeyEvent.KEYCODE_0:
+                    case KeyEvent.KEYCODE_NUMPAD_0: zoom(0); return true;
+                }
+            }
+            if (k == KeyEvent.KEYCODE_F2 && cur != null && cur.note) {
+                renameNote(cur);
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_F3) {
+                find(!shift);
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_ESCAPE && findBar.getVisibility() == View.VISIBLE) {
+                findBar.setVisibility(View.GONE);
+                if (cur != null) cur.edit.requestFocus();
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(e);
+    }
+}

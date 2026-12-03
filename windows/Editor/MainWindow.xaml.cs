@@ -1,0 +1,842 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using System.Xml.Linq;
+using ICSharpCode.AvalonEdit.Document;
+using ICSharpCode.AvalonEdit.Search;
+using Microsoft.Win32;
+
+namespace InteksEditor
+{
+    /// <summary>
+    /// Editor im Stil der Android-App (gleiche Farben, Tabs, Statuszeile, Tastenkürzel).
+    /// Notizen: jeder neue Tab ("neu N") ist eine Datei im Notizordner %OneDrive%\Editor - wird 1 s nach der letzten
+    /// Änderung gespeichert; der OneDrive-Client synchronisiert, ein FileSystemWatcher holt Änderungen von Tablet/
+    /// anderem PC live herein. Hier und dort gleichzeitig geändert -> lokale Fassung als "… (Konflikt PC)" erhalten.
+    /// Andere Dateien (Öffnen, Doppelklick im Explorer) werden normal mit Strg+S gespeichert.
+    /// Alle Tabs samt ungespeichertem Text liegen laufend in %LocalAppData%\Editor\state.json.
+    /// </summary>
+    public partial class MainWindow : Window
+    {
+        private class Doc
+        {
+            public string Name;          // Dateiname (Notiz: im Notizordner)
+            public string Path;          // voller Pfad; null = noch nie gespeichert
+            public bool Note;
+            public TextDocument Document;
+            public TextCodec Codec = new TextCodec();
+            public bool Dirty, Muting;
+            public int Caret;
+            public double ScrollX, ScrollY;
+            public string SyncedText;    // Notiz: Stand der Datei auf der Platte (gegen Schein-Konflikte)
+            public DateTime FileTime;    // andere Dateien: Änderungszeit beim Laden/Speichern
+            public Border Tab;
+            public TextBlock Title;
+        }
+
+        private const int MaxBytes = 8 * 1024 * 1024;
+        private readonly List<Doc> docs = new List<Doc>();
+        private Doc cur;
+        private readonly string notesDir;
+        private readonly string statePath;
+        private FileSystemWatcher watcher;
+        private readonly DispatcherTimer stateTimer, autosaveTimer, reconcileTimer, watchDebounce;
+        private readonly Dictionary<string, DateTime> recentlyDeleted = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private SearchPanel search;
+        private bool dark = true, wrap, numbers = true, restoring;
+        private double fontSize = 14;
+
+        public MainWindow()
+        {
+            InitializeComponent();
+            notesDir = FindNotesDir();
+            Directory.CreateDirectory(notesDir);
+            string appDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Editor");
+            Directory.CreateDirectory(appDir);
+            statePath = System.IO.Path.Combine(appDir, "state.json");
+
+            search = SearchPanel.Install(Ed);
+            Ed.Options.ConvertTabsToSpaces = false;
+            Ed.Options.EnableHyperlinks = false;
+            Ed.Options.EnableEmailHyperlinks = false;
+            Ed.Options.HighlightCurrentLine = false;
+            Ed.TextArea.Caret.PositionChanged += (s, e) => UpdateStatus();
+            Ed.TextArea.SelectionChanged += (s, e) => UpdateStatus();
+            Ed.PreviewMouseWheel += Ed_Wheel;
+
+            stateTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
+            stateTimer.Tick += (s, e) => { stateTimer.Stop(); SaveState(); };
+            autosaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
+            autosaveTimer.Tick += (s, e) => { autosaveTimer.Stop(); AutosaveNotes(); };
+            watchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            watchDebounce.Tick += (s, e) => { watchDebounce.Stop(); ReconcileNotes(); };
+            reconcileTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) }; // falls ein Ereignis verloren geht
+            reconcileTimer.Tick += (s, e) => ReconcileNotes();
+
+            LoadState();
+            ApplyColors();
+            ReconcileNotes();
+            if (docs.Count == 0) NewNote();
+            if (cur == null) Select(docs[0]);
+            StartWatcher();
+            reconcileTimer.Start();
+
+            PreviewKeyDown += Window_PreviewKeyDown;
+            Closing += (s, e) => { AutosaveNotes(); SaveState(); };
+            Activated += (s, e) => { ReloadChangedFiles(); ReconcileNotes(); };
+            SourceInitialized += (s, e) => DarkTitleBar();
+        }
+
+        // ---------------------------------------------------------------- Notizordner
+
+        private static string FindNotesDir()
+        {
+            string od = Environment.GetEnvironmentVariable("OneDriveConsumer");
+            if (string.IsNullOrEmpty(od) || !Directory.Exists(od)) od = Environment.GetEnvironmentVariable("OneDrive");
+            if (string.IsNullOrEmpty(od) || !Directory.Exists(od)) od = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            return System.IO.Path.Combine(od, "Editor");
+        }
+
+        private void StartWatcher()
+        {
+            watcher = new FileSystemWatcher(notesDir)
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
+            };
+            FileSystemEventHandler h = (s, e) => Dispatcher.BeginInvoke(new Action(() => { watchDebounce.Stop(); watchDebounce.Start(); }));
+            watcher.Changed += h;
+            watcher.Created += h;
+            watcher.Deleted += h;
+            watcher.Renamed += (s, e) => h(s, e);
+            watcher.EnableRaisingEvents = true;
+        }
+
+        private static bool IsNoteFile(string name) =>
+            !name.StartsWith(".") && !name.StartsWith("~$") && !name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Notizordner mit den Tabs abgleichen (neue, geänderte, gelöschte Dateien).</summary>
+        private void ReconcileNotes()
+        {
+            if (restoring) return;
+            string[] files;
+            try { files = Directory.GetFiles(notesDir); } catch { return; }
+            bool changed = false;
+            var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string f in files)
+            {
+                string name = System.IO.Path.GetFileName(f);
+                if (!IsNoteFile(name)) continue;
+                present.Add(name);
+                if (recentlyDeleted.TryGetValue(name, out var t) && DateTime.Now - t < TimeSpan.FromSeconds(30)) continue;
+                Doc d = docs.FirstOrDefault(x => x.Note && string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+                TextCodec c;
+                try
+                {
+                    var info = new FileInfo(f);
+                    if (info.Length > MaxBytes) continue;
+                    c = TextCodec.Decode(File.ReadAllBytes(f));
+                }
+                catch { continue; } // gerade gesperrt (OneDrive schreibt) -> beim nächsten Mal
+                if (d == null)
+                {
+                    var n = AddDoc(name, f, true, c);
+                    n.SyncedText = c.Text;
+                    changed = true;
+                }
+                else if (c.Text == d.SyncedText)
+                {
+                    continue; // unverändert (auch: eigenes Speichern)
+                }
+                else if (!d.Dirty)
+                {
+                    ReplaceText(d, c); // woanders geändert -> übernehmen
+                    d.SyncedText = c.Text;
+                    changed = true;
+                }
+                else
+                {
+                    // hier und dort geändert: lokale Fassung als Konfliktkopie, Fassung von der Platte übernehmen
+                    d.Name = ConflictName(d.Name);
+                    d.Path = System.IO.Path.Combine(notesDir, d.Name);
+                    d.SyncedText = null;
+                    var n = AddDoc(name, f, true, c, docs.IndexOf(d));
+                    n.SyncedText = c.Text;
+                    autosaveTimer.Start();
+                    changed = true;
+                }
+            }
+            // woanders gelöscht
+            foreach (Doc d in docs.ToList())
+            {
+                if (!d.Note || present.Contains(d.Name) || d.SyncedText == null) continue;
+                if (!d.Dirty) RemoveDoc(d);
+                else d.SyncedText = null; // hier geändert -> wird neu angelegt
+                changed = true;
+            }
+            if (changed)
+            {
+                if (cur == null || !docs.Contains(cur))
+                {
+                    if (docs.Count == 0) NewNote();
+                    Select(docs[0]);
+                }
+                RefreshTabs();
+                ScheduleState();
+            }
+        }
+
+        private void AutosaveNotes()
+        {
+            foreach (Doc d in docs.Where(x => x.Note && x.Dirty).ToList())
+            {
+                try
+                {
+                    string text = TextCodec.Normalize(d.Document.Text);
+                    d.Path = System.IO.Path.Combine(notesDir, d.Name);
+                    File.WriteAllBytes(d.Path, d.Codec.Encode(text));
+                    d.SyncedText = text;
+                    d.Dirty = false;
+                }
+                catch
+                {
+                    autosaveTimer.Start(); // gesperrt -> gleich nochmal
+                }
+            }
+            RefreshTabs();
+            ScheduleState();
+        }
+
+        private string ConflictName(string name)
+        {
+            string ext = System.IO.Path.GetExtension(name), b = System.IO.Path.GetFileNameWithoutExtension(name);
+            string n = $"{b} (Konflikt {Environment.MachineName}){ext}";
+            for (int i = 2; NameTaken(n); i++) n = $"{b} (Konflikt {Environment.MachineName} {i}){ext}";
+            return n;
+        }
+
+        private bool NameTaken(string n) =>
+            docs.Any(d => d.Note && string.Equals(d.Name, n, StringComparison.OrdinalIgnoreCase))
+            || File.Exists(System.IO.Path.Combine(notesDir, n));
+
+        // ---------------------------------------------------------------- Tabs / Dokumente
+
+        private Doc AddDoc(string name, string path, bool note, TextCodec codec, int index = -1)
+        {
+            var d = new Doc { Name = name, Path = path, Note = note, Codec = codec, Document = new TextDocument(codec.Text) };
+            d.Document.UndoStack.ClearAll();
+            d.Document.Changed += (s, e) =>
+            {
+                if (d.Muting) return;
+                if (!d.Dirty) { d.Dirty = true; RefreshTabs(); }
+                if (d == cur) UpdateStatus();
+                ScheduleState();
+                if (d.Note) { autosaveTimer.Stop(); autosaveTimer.Start(); }
+            };
+
+            var title = new TextBlock { FontSize = 14, Padding = new Thickness(12, 7, 4, 7), VerticalAlignment = VerticalAlignment.Center };
+            var close = new TextBlock { Text = "✕", FontSize = 12, Padding = new Thickness(6, 7, 10, 7), Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0x9A, 0x9A)), VerticalAlignment = VerticalAlignment.Center };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(title);
+            sp.Children.Add(close);
+            var tab = new Border { Child = sp, Margin = new Thickness(0, 0, 1, 0), Cursor = Cursors.Hand };
+            tab.MouseLeftButtonUp += (s, e) => { if (e.OriginalSource != close) Select(d); };
+            close.MouseLeftButtonUp += (s, e) => { e.Handled = true; CloseDoc(d); };
+            tab.MouseDown += (s, e) => { if (e.ChangedButton == MouseButton.Middle) { e.Handled = true; CloseDoc(d); } };
+            tab.MouseLeftButtonDown += (s, e) => e.Handled = true; // kein Doppelklick-"Neu" auf Tabs
+            d.Tab = tab;
+            d.Title = title;
+            int pos = index < 0 || index > docs.Count ? docs.Count : index;
+            docs.Insert(pos, d);
+            TabPanel.Children.Insert(pos, tab);
+            if (!note && path != null) { try { d.FileTime = File.GetLastWriteTimeUtc(path); } catch { } }
+            return d;
+        }
+
+        private void Select(Doc d)
+        {
+            if (cur != null && docs.Contains(cur) && cur.Document == Ed.Document)
+            {
+                cur.Caret = Ed.CaretOffset;
+                cur.ScrollX = Ed.HorizontalOffset;
+                cur.ScrollY = Ed.VerticalOffset;
+            }
+            cur = d;
+            Ed.Document = d.Document;
+            Ed.CaretOffset = Math.Min(d.Caret, d.Document.TextLength);
+            double sx = d.ScrollX, sy = d.ScrollY;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                Ed.ScrollToHorizontalOffset(sx);
+                Ed.ScrollToVerticalOffset(sy);
+            }));
+            Ed.Focus();
+            RefreshTabs();
+            UpdateStatus();
+            d.Tab.BringIntoView();
+            Title = (string.IsNullOrEmpty(DisplayName(d)) ? "" : DisplayName(d) + " – ") + "Editor";
+            ScheduleState();
+        }
+
+        private static string DisplayName(Doc d) =>
+            d.Note && d.Name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ? d.Name.Substring(0, d.Name.Length - 4) : d.Name;
+
+        private void RefreshTabs()
+        {
+            var active = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
+            var inactive = new SolidColorBrush(Color.FromRgb(0x2D, 0x2D, 0x30));
+            foreach (Doc d in docs)
+            {
+                d.Title.Text = (d.Dirty ? "*" : "") + DisplayName(d);
+                d.Tab.Background = d == cur ? active : inactive;
+                d.Title.Foreground = d == cur ? Brushes.White : new SolidColorBrush(Color.FromRgb(0xB0, 0xB0, 0xB0));
+                d.Tab.ToolTip = d.Path ?? System.IO.Path.Combine(notesDir, d.Name);
+            }
+            if (cur != null) Title = DisplayName(cur) + " – Editor";
+        }
+
+        private void NewNote()
+        {
+            int next = 1;
+            var re = new Regex(@"^\D*?(\d+)\.txt$", RegexOptions.IgnoreCase);
+            foreach (var n in docs.Where(x => x.Note).Select(x => x.Name)
+                         .Concat(SafeFiles().Select(System.IO.Path.GetFileName)))
+            {
+                var m = re.Match(n);
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int k)) next = Math.Max(next, k + 1);
+            }
+            string name = $"neu {next}.txt";
+            var d = AddDoc(name, null, true, new TextCodec());
+            Select(d);
+        }
+
+        private string[] SafeFiles()
+        {
+            try { return Directory.GetFiles(notesDir); } catch { return Array.Empty<string>(); }
+        }
+
+        private void CloseDoc(Doc d)
+        {
+            if (d.Note)
+            {
+                bool onDisk = d.SyncedText != null && File.Exists(System.IO.Path.Combine(notesDir, d.Name));
+                if (!onDisk && d.Document.TextLength == 0) { RemoveDoc(d); return; }
+                if (MessageBox.Show(this, $"Notiz „{DisplayName(d)}“ löschen?\nSie landet im Papierkorb (und im OneDrive-Papierkorb).",
+                        "Editor", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                string p = System.IO.Path.Combine(notesDir, d.Name);
+                recentlyDeleted[d.Name] = DateTime.Now;
+                RemoveDoc(d);
+                try
+                {
+                    if (File.Exists(p))
+                        Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(p,
+                            Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                            Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                }
+                catch (Exception ex) { MessageBox.Show(this, ex.Message, "Editor"); }
+                return;
+            }
+            if (d.Dirty)
+            {
+                var r = MessageBox.Show(this, $"Änderungen an „{d.Name}“ speichern?", "Editor", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+                if (r == MessageBoxResult.Cancel) return;
+                if (r == MessageBoxResult.Yes && !Save(d)) return;
+            }
+            RemoveDoc(d);
+        }
+
+        private void RemoveDoc(Doc d)
+        {
+            int i = docs.IndexOf(d);
+            docs.Remove(d);
+            TabPanel.Children.Remove(d.Tab);
+            if (cur == d)
+            {
+                cur = null;
+                if (docs.Count == 0) NewNote();
+                else Select(docs[Math.Max(0, Math.Min(i, docs.Count - 1))]);
+            }
+            ScheduleState();
+        }
+
+        private void ReplaceText(Doc d, TextCodec c)
+        {
+            int caret = d == cur ? Ed.CaretOffset : d.Caret;
+            double sy = d == cur ? Ed.VerticalOffset : d.ScrollY;
+            d.Muting = true;
+            d.Codec = c;
+            d.Document.Text = c.Text;
+            d.Document.UndoStack.ClearAll();
+            d.Muting = false;
+            d.Dirty = false;
+            d.Caret = Math.Min(caret, c.Text.Length);
+            if (d == cur)
+            {
+                Ed.CaretOffset = d.Caret;
+                Ed.ScrollToVerticalOffset(sy);
+                UpdateStatus();
+            }
+        }
+
+        // ---------------------------------------------------------------- Öffnen / Speichern
+
+        public void OpenFiles(IEnumerable<string> paths)
+        {
+            Doc last = null;
+            foreach (string raw in paths)
+            {
+                string p = raw?.Trim().Trim('"');
+                if (string.IsNullOrEmpty(p) || !File.Exists(p)) continue;
+                string full = System.IO.Path.GetFullPath(p);
+                if (string.Equals(System.IO.Path.GetDirectoryName(full), System.IO.Path.GetFullPath(notesDir), StringComparison.OrdinalIgnoreCase))
+                {
+                    ReconcileNotes();
+                    last = docs.FirstOrDefault(d => d.Note && string.Equals(d.Name, System.IO.Path.GetFileName(full), StringComparison.OrdinalIgnoreCase)) ?? last;
+                    continue;
+                }
+                var open = docs.FirstOrDefault(d => !d.Note && string.Equals(d.Path, full, StringComparison.OrdinalIgnoreCase));
+                if (open != null) { last = open; continue; }
+                try
+                {
+                    if (new FileInfo(full).Length > MaxBytes) { MessageBox.Show(this, "Datei zu groß (über 8 MB)", "Editor"); continue; }
+                    last = AddDoc(System.IO.Path.GetFileName(full), full, false, TextCodec.Decode(File.ReadAllBytes(full)));
+                }
+                catch (Exception ex) { MessageBox.Show(this, $"Öffnen fehlgeschlagen: {ex.Message}", "Editor"); }
+            }
+            if (last != null)
+            {
+                DropUntouchedNew(last);
+                Select(last);
+            }
+        }
+
+        /// <summary>Leeren, nie gespeicherten "neu N"-Tab entfernen, wenn etwas Richtiges geöffnet wird.</summary>
+        private void DropUntouchedNew(Doc keep)
+        {
+            foreach (Doc d in docs.ToList())
+                if (d != keep && d.Note && d.SyncedText == null && !d.Dirty && d.Document.TextLength == 0) RemoveDoc(d);
+        }
+
+        private bool Save(Doc d)
+        {
+            if (d.Note) { AutosaveNotes(); return true; }
+            if (d.Path == null) return SaveAs(d);
+            try
+            {
+                File.WriteAllBytes(d.Path, d.Codec.Encode(d.Document.Text));
+                d.FileTime = File.GetLastWriteTimeUtc(d.Path);
+                d.Dirty = false;
+                RefreshTabs();
+                ScheduleState();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"Speichern fehlgeschlagen: {ex.Message}", "Editor");
+                return SaveAs(d);
+            }
+        }
+
+        private bool SaveAs(Doc d)
+        {
+            var dlg = new SaveFileDialog
+            {
+                FileName = d.Note ? DisplayName(d) + ".txt" : d.Name,
+                Filter = "Alle Dateien (*.*)|*.*|Textdateien (*.txt)|*.txt"
+            };
+            if (d.Path != null && !d.Note) dlg.InitialDirectory = System.IO.Path.GetDirectoryName(d.Path);
+            if (dlg.ShowDialog(this) != true) return false;
+            try
+            {
+                File.WriteAllBytes(dlg.FileName, d.Codec.Encode(d.Document.Text));
+                if (d.Note) return true; // Notiz bleibt Notiz - nur eine Kopie abgelegt
+                d.Path = dlg.FileName;
+                d.Name = System.IO.Path.GetFileName(dlg.FileName);
+                d.FileTime = File.GetLastWriteTimeUtc(d.Path);
+                d.Dirty = false;
+                RefreshTabs();
+                ScheduleState();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"Speichern fehlgeschlagen: {ex.Message}", "Editor");
+                return false;
+            }
+        }
+
+        /// <summary>Andere Dateien: woanders geändert und hier unverändert -> neu laden (beim Zurückkehren ins Fenster).</summary>
+        private void ReloadChangedFiles()
+        {
+            foreach (Doc d in docs.Where(x => !x.Note && x.Path != null && !x.Dirty).ToList())
+            {
+                try
+                {
+                    var t = File.GetLastWriteTimeUtc(d.Path);
+                    if (t == d.FileTime) continue;
+                    ReplaceText(d, TextCodec.Decode(File.ReadAllBytes(d.Path)));
+                    d.FileTime = t;
+                }
+                catch { }
+            }
+            RefreshTabs();
+        }
+
+        private void Rename(Doc d)
+        {
+            if (d == null || !d.Note) return;
+            string n = InputBox.Show(this, "Umbenennen", "Neuer Name:", DisplayName(d));
+            if (string.IsNullOrWhiteSpace(n)) return;
+            n = Regex.Replace(n.Trim(), @"[\\/:*?""<>|]", "_");
+            if (!System.IO.Path.HasExtension(n)) n += ".txt";
+            if (string.Equals(n, d.Name, StringComparison.OrdinalIgnoreCase) || NameTaken(n)) return;
+            string oldPath = System.IO.Path.Combine(notesDir, d.Name), newPath = System.IO.Path.Combine(notesDir, n);
+            try
+            {
+                if (File.Exists(oldPath)) File.Move(oldPath, newPath);
+                d.Name = n;
+                d.Path = newPath;
+                RefreshTabs();
+                ScheduleState();
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Editor"); }
+        }
+
+        // ---------------------------------------------------------------- Notepad++ übernehmen
+
+        /// <summary>Ungespeicherte Notepad++-Tabs (session.xml + backup) als Notizen in den Notizordner kopieren.</summary>
+        private void ImportNotepadPlusPlus()
+        {
+            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Notepad++");
+            string session = System.IO.Path.Combine(dir, "session.xml");
+            if (!File.Exists(session))
+            {
+                MessageBox.Show(this, $"Keine Notepad++-Session gefunden:\n{session}", "Editor");
+                return;
+            }
+            int count = 0;
+            try
+            {
+                foreach (var f in XDocument.Load(session).Descendants("File"))
+                {
+                    string backup = (string)f.Attribute("backupFilePath");
+                    if (string.IsNullOrEmpty(backup) || !File.Exists(backup)) continue;
+                    string fn = System.IO.Path.GetFileName((string)f.Attribute("filename") ?? "");
+                    if (string.IsNullOrEmpty(fn)) fn = "notiz";
+                    string name = System.IO.Path.HasExtension(fn) ? fn : fn + ".txt";
+                    string b = System.IO.Path.GetFileNameWithoutExtension(name), ext = System.IO.Path.GetExtension(name);
+                    for (int i = 2; NameTaken(name); i++) name = $"{b} ({i}){ext}";
+                    File.Copy(backup, System.IO.Path.Combine(notesDir, name));
+                    count++;
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"Übernehmen fehlgeschlagen: {ex.Message}", "Editor");
+            }
+            ReconcileNotes();
+            MessageBox.Show(this, count == 0 ? "Keine ungespeicherten Tabs gefunden."
+                : $"{count} Tab(s) übernommen – sie liegen jetzt als Notizen in\n{notesDir}", "Editor");
+        }
+
+        // ---------------------------------------------------------------- Statuszeile / Farben
+
+        private void UpdateStatus()
+        {
+            if (cur == null || Ed.Document != cur.Document) return;
+            var doc = cur.Document;
+            int selLen = Ed.SelectionLength;
+            int selLines = 0;
+            if (selLen > 0)
+            {
+                int a = Ed.SelectionStart, b = a + selLen;
+                selLines = doc.GetLineByOffset(b).LineNumber - doc.GetLineByOffset(a).LineNumber + 1;
+            }
+            Status.Text = $"length : {doc.TextLength:N0}    lines : {doc.LineCount:N0}    Ln : {Ed.TextArea.Caret.Line}    " +
+                          $"Col : {Ed.TextArea.Caret.Column}    Sel : {selLen} | {selLines}    {cur.Codec.LineEndLabel}    {cur.Codec.CharsetLabel}";
+        }
+
+        private void ApplyColors()
+        {
+            // Leisten immer dunkel; hell/dunkel betrifft nur den Textbereich (wie in der Android-App)
+            Color bg = dark ? Color.FromRgb(0x1E, 0x1E, 0x1E) : Colors.White;
+            Color fg = dark ? Color.FromRgb(0xDC, 0xDC, 0xDC) : Colors.Black;
+            Ed.Background = new SolidColorBrush(bg);
+            Ed.Foreground = new SolidColorBrush(fg);
+            Ed.LineNumbersForeground = new SolidColorBrush(dark ? Color.FromRgb(0x85, 0x85, 0x85) : Color.FromRgb(0x80, 0x80, 0x80));
+            Ed.TextArea.SelectionBrush = new SolidColorBrush(dark ? Color.FromRgb(0x26, 0x4F, 0x78) : Color.FromRgb(0xC0, 0xDC, 0xF3));
+            Ed.TextArea.SelectionForeground = null;
+            Ed.TextArea.SelectionBorder = null;
+            Ed.TextArea.Caret.CaretBrush = new SolidColorBrush(fg);
+            Ed.WordWrap = wrap;
+            Ed.ShowLineNumbers = numbers;
+            Ed.FontSize = fontSize;
+        }
+
+        private void DarkTitleBar()
+        {
+            try
+            {
+                var hwnd = new WindowInteropHelper(this).Handle;
+                int on = 1;
+                DwmSetWindowAttribute(hwnd, 20, ref on, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+            }
+            catch { }
+        }
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        public void BringToFront()
+        {
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+            Topmost = true;
+            Topmost = false;
+            Focus();
+        }
+
+        // ---------------------------------------------------------------- Zustand merken
+
+        private class DocState
+        {
+            public string Name { get; set; }
+            public string Path { get; set; }
+            public bool Note { get; set; }
+            public bool Dirty { get; set; }
+            public string Text { get; set; }
+            public string Enc { get; set; }
+            public bool Bom { get; set; }
+            public string LineEnd { get; set; }
+            public int Caret { get; set; }
+        }
+
+        private class StateFile
+        {
+            public List<DocState> Docs { get; set; } = new List<DocState>();
+            public int Active { get; set; }
+            public bool Dark { get; set; } = true;
+            public bool Wrap { get; set; }
+            public bool Numbers { get; set; } = true;
+            public double FontSize { get; set; } = 14;
+            public double Left { get; set; } = double.NaN;
+            public double Top { get; set; } = double.NaN;
+            public double Width { get; set; } = 1100;
+            public double Height { get; set; } = 750;
+            public bool Maximized { get; set; }
+        }
+
+        private void ScheduleState()
+        {
+            if (restoring) return;
+            stateTimer.Stop();
+            stateTimer.Start();
+        }
+
+        private void SaveState()
+        {
+            if (restoring) return;
+            if (cur != null && cur.Document == Ed.Document) cur.Caret = Ed.CaretOffset;
+            var st = new StateFile
+            {
+                Active = docs.IndexOf(cur), Dark = dark, Wrap = wrap, Numbers = numbers, FontSize = fontSize,
+                Maximized = WindowState == WindowState.Maximized
+            };
+            var b = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+            st.Left = b.Left; st.Top = b.Top; st.Width = b.Width; st.Height = b.Height;
+            foreach (Doc d in docs)
+            {
+                st.Docs.Add(new DocState
+                {
+                    Name = d.Name, Path = d.Note ? null : d.Path, Note = d.Note, Dirty = d.Dirty,
+                    Text = d.Dirty || (d.Note && d.SyncedText == null) || d.Path == null ? d.Document.Text : null,
+                    Enc = d.Codec.EncName, Bom = d.Codec.Bom, LineEnd = d.Codec.LineEnd, Caret = d.Caret
+                });
+            }
+            try
+            {
+                string tmp = statePath + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(st));
+                File.Move(tmp, statePath, true);
+            }
+            catch { }
+        }
+
+        private void LoadState()
+        {
+            if (!File.Exists(statePath)) return;
+            restoring = true;
+            try
+            {
+                var st = JsonSerializer.Deserialize<StateFile>(File.ReadAllText(statePath));
+                dark = st.Dark; wrap = st.Wrap; numbers = st.Numbers; fontSize = st.FontSize;
+                if (!double.IsNaN(st.Left) && !double.IsNaN(st.Top) && st.Width > 200 && st.Height > 150)
+                {
+                    WindowStartupLocation = WindowStartupLocation.Manual;
+                    Left = st.Left; Top = st.Top; Width = st.Width; Height = st.Height;
+                }
+                if (st.Maximized) WindowState = WindowState.Maximized;
+                foreach (var s in st.Docs)
+                {
+                    string path = s.Note ? System.IO.Path.Combine(notesDir, s.Name) : s.Path;
+                    TextCodec disk = null;
+                    try { if (path != null && File.Exists(path)) disk = TextCodec.Decode(File.ReadAllBytes(path)); } catch { }
+                    if (!s.Dirty && disk == null && s.Text == null) continue; // Datei weg und nichts offen
+                    var c = !s.Dirty && disk != null ? disk : new TextCodec
+                    {
+                        Text = TextCodec.Normalize(s.Text ?? ""), Enc = TextCodec.FromName(s.Enc), Bom = s.Bom, LineEnd = s.LineEnd ?? TextCodec.CRLF
+                    };
+                    var d = AddDoc(s.Name, s.Note ? (disk != null ? path : null) : s.Path, s.Note, c);
+                    d.Dirty = s.Dirty;
+                    d.SyncedText = s.Note ? disk?.Text : null;
+                    d.Caret = Math.Min(s.Caret, c.Text.Length);
+                }
+                if (docs.Count > 0) cur = docs[Math.Max(0, Math.Min(st.Active, docs.Count - 1))];
+            }
+            catch { }
+            finally { restoring = false; }
+            if (cur != null) { var c = cur; cur = null; Select(c); }
+            if (docs.Any(d => d.Note && d.Dirty)) autosaveTimer.Start();
+        }
+
+        // ---------------------------------------------------------------- Tastatur / Maus
+
+        private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            Key k = e.Key == Key.System ? e.SystemKey : e.Key;
+            bool ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+            bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+            bool alt = Keyboard.Modifiers.HasFlag(ModifierKeys.Alt);
+            if (ctrl)
+            {
+                switch (k)
+                {
+                    case Key.S: if (cur != null) { if (shift || alt) SaveAs(cur); else Save(cur); } e.Handled = true; return;
+                    case Key.N: NewNote(); e.Handled = true; return;
+                    case Key.O: Open_Click(null, null); e.Handled = true; return;
+                    case Key.W: if (cur != null) CloseDoc(cur); e.Handled = true; return;
+                    case Key.G: Goto_Click(null, null); e.Handled = true; return;
+                    case Key.Tab:
+                    case Key.PageDown:
+                    case Key.PageUp:
+                        if (cur != null && docs.Count > 1)
+                        {
+                            bool back = k == Key.PageUp || (k == Key.Tab && shift);
+                            int i = docs.IndexOf(cur) + (back ? -1 : 1);
+                            Select(docs[(i + docs.Count) % docs.Count]);
+                        }
+                        e.Handled = true;
+                        return;
+                    case Key.OemPlus: case Key.Add: Zoom(1); e.Handled = true; return;
+                    case Key.OemMinus: case Key.Subtract: Zoom(-1); e.Handled = true; return;
+                    case Key.D0: case Key.NumPad0: Zoom(0); e.Handled = true; return;
+                }
+            }
+            if (k == Key.F2 && !ctrl) { Rename(cur); e.Handled = true; }
+        }
+
+        private void Ed_Wheel(object sender, MouseWheelEventArgs e)
+        {
+            if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) return;
+            Zoom(e.Delta > 0 ? 1 : -1);
+            e.Handled = true;
+        }
+
+        private void Zoom(int step)
+        {
+            fontSize = step == 0 ? 14 : Math.Max(8, Math.Min(40, fontSize + step));
+            Ed.FontSize = fontSize;
+            ScheduleState();
+        }
+
+        private void TabArea_MouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ClickCount == 2) NewNote(); // Doppelklick auf freie Fläche der Tableiste
+        }
+
+        private void TabScroll_Wheel(object sender, MouseWheelEventArgs e)
+        {
+            TabScroll.ScrollToHorizontalOffset(TabScroll.HorizontalOffset - e.Delta);
+            e.Handled = true;
+        }
+
+        // ---------------------------------------------------------------- Menüs
+
+        private void MenuFile_Opened(object sender, RoutedEventArgs e) => MenuRename.IsEnabled = cur != null && cur.Note;
+        private void MenuEdit_Opened(object sender, RoutedEventArgs e) => MenuEol.Header = $"Zeilenende umstellen (jetzt {cur?.Codec.LineEndLabel})";
+
+        private void MenuView_Opened(object sender, RoutedEventArgs e)
+        {
+            MenuDark.Header = dark ? "Helles Schema" : "Dunkles Schema";
+            MenuWrap.Header = (wrap ? "✓ " : "    ") + "Zeilenumbruch";
+            MenuNumbers.Header = (numbers ? "✓ " : "    ") + "Zeilennummern";
+        }
+
+        private void New_Click(object s, RoutedEventArgs e) => NewNote();
+
+        private void Open_Click(object s, RoutedEventArgs e)
+        {
+            var dlg = new OpenFileDialog { Multiselect = true, Filter = "Alle Dateien (*.*)|*.*" };
+            if (dlg.ShowDialog(this) == true) OpenFiles(dlg.FileNames);
+        }
+
+        private void Save_Click(object s, RoutedEventArgs e) { if (cur != null) Save(cur); }
+        private void SaveAs_Click(object s, RoutedEventArgs e) { if (cur != null) SaveAs(cur); }
+        private void Rename_Click(object s, RoutedEventArgs e) => Rename(cur);
+        private void Close_Click(object s, RoutedEventArgs e) { if (cur != null) CloseDoc(cur); }
+        private void Exit_Click(object s, RoutedEventArgs e) => Close();
+        private void OpenNotesFolder_Click(object s, RoutedEventArgs e) => Process.Start(new ProcessStartInfo("explorer.exe", $"\"{notesDir}\""));
+        private void ImportNpp_Click(object s, RoutedEventArgs e) => ImportNotepadPlusPlus();
+        private void Update_Click(object s, RoutedEventArgs e) =>
+            Process.Start(new ProcessStartInfo("https://github.com/int3ks/editor/releases") { UseShellExecute = true });
+        private void Undo_Click(object s, RoutedEventArgs e) => Ed.Undo();
+        private void Redo_Click(object s, RoutedEventArgs e) => Ed.Redo();
+        private void SelectAll_Click(object s, RoutedEventArgs e) => Ed.SelectAll();
+
+        private void Eol_Click(object s, RoutedEventArgs e)
+        {
+            if (cur == null) return;
+            cur.Codec.LineEnd = cur.Codec.LineEnd == TextCodec.CRLF ? TextCodec.LF : TextCodec.CRLF;
+            cur.Dirty = true;
+            if (cur.Note) autosaveTimer.Start();
+            RefreshTabs();
+            UpdateStatus();
+            ScheduleState();
+        }
+
+        private void Find_Click(object s, RoutedEventArgs e) => search.Open();
+        private void FindNext_Click(object s, RoutedEventArgs e) => search.FindNext();
+        private void FindPrev_Click(object s, RoutedEventArgs e) => search.FindPrevious();
+
+        private void Goto_Click(object s, RoutedEventArgs e)
+        {
+            if (cur == null) return;
+            string n = InputBox.Show(this, "Gehe zu Zeile", $"Zeile (1 - {cur.Document.LineCount}):", "");
+            if (int.TryParse(n, out int line))
+            {
+                line = Math.Max(1, Math.Min(line, cur.Document.LineCount));
+                Ed.CaretOffset = cur.Document.GetLineByNumber(line).Offset;
+                Ed.ScrollToLine(line);
+                Ed.Focus();
+            }
+        }
+
+        private void Dark_Click(object s, RoutedEventArgs e) { dark = !dark; ApplyColors(); ScheduleState(); }
+        private void Wrap_Click(object s, RoutedEventArgs e) { wrap = !wrap; ApplyColors(); ScheduleState(); }
+        private void Numbers_Click(object s, RoutedEventArgs e) { numbers = !numbers; ApplyColors(); ScheduleState(); }
+        private void Bigger_Click(object s, RoutedEventArgs e) => Zoom(1);
+        private void Smaller_Click(object s, RoutedEventArgs e) => Zoom(-1);
+        private void ResetZoom_Click(object s, RoutedEventArgs e) => Zoom(0);
+    }
+}

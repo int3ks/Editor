@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Editor-Icon (EditorActivity, Taskleiste, Listen): grüner Notizblock mit Ringbindung, Zeilennummern-Spalte,
+     Textzeilen und Bleistift. Bewusst KEIN adaptives Icon: AdaptiveIconDrawable füllt immer schwarz vor, ein
+     durchsichtiger Hintergrund wäre also schwarz. Zeichnung im 108er-Raster, per Gruppe eng auf den Inhalt
+     (x 31..82, y 29..80) zugeschnitten. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="56" android:viewportHeight="56">
+    <group android:translateX="-28.4" android:translateY="-26.5">
+    <!-- Block -->
+        <path android:fillColor="#FF43A047"
+            android:pathData="M35,33 H65 A4,4 0 0 1 69,37 V73 A4,4 0 0 1 65,77 H35 A4,4 0 0 1 31,73 V37 A4,4 0 0 1 35,33 Z" />
+        <!-- Zeilennummern-Spalte -->
+        <path android:fillColor="#FF2E7D32"
+            android:pathData="M35,33 H38.5 V77 H35 A4,4 0 0 1 31,73 V37 A4,4 0 0 1 35,33 Z" />
+        <path android:fillColor="#FFA5D6A7"
+            android:pathData="M33,42h3.5v2.5h-3.5z M33,50h3.5v2.5h-3.5z M33,58h3.5v2.5h-3.5z M33,66h3.5v2.5h-3.5z" />
+        <!-- Textzeilen -->
+        <path android:fillColor="#FFE8F5E9"
+            android:pathData="M42,42h22v2.5h-22z M42,50h16v2.5h-16z M42,58h20v2.5h-20z M42,66h11v2.5h-11z" />
+        <!-- Ringbindung -->
+        <path android:fillColor="#FFCFD8DC"
+            android:pathData="M36.5,29h3v8h-3z M43,29h3v8h-3z M49.5,29h3v8h-3z M56,29h3v8h-3z M62.5,29h3v8h-3z" />
+        <!-- Bleistift -->
+        <path android:fillColor="#FF37474F" android:pathData="M58.00,80.00 L60.78,79.11 L58.89,77.22 Z" />
+        <path android:fillColor="#FFFFE0B2" android:pathData="M60.78,79.11 L65.50,77.60 L60.40,72.50 L58.89,77.22 Z" />
+        <path android:fillColor="#FFFFC107" android:pathData="M65.50,77.60 L76.81,66.28 L71.72,61.19 L60.40,72.50 Z" />
+        <path android:fillColor="#FFFFA000" android:pathData="M63.80,75.90 L75.11,64.59 L73.41,62.89 L62.10,74.20 Z" />
+        <path android:fillColor="#FFB0BEC5" android:pathData="M76.81,66.28 L78.93,64.16 L73.84,59.07 L71.72,61.19 Z" />
+        <path android:fillColor="#FFEF9A9A" android:pathData="M78.93,64.16 L81.76,61.33 L76.67,56.24 L73.84,59.07 Z" />
+    </group>
+</vector>
