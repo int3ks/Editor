@@ -1700,6 +1700,20 @@ public class EditorActivity extends Activity {
 
     // ---------------------------------------------------------------- Tastenkürzel wie unter Windows
 
+    /** Strg + Mausrad: Schrift größer/kleiner (wie unter Windows). */
+    @Override
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent e) {
+        if (e.getActionMasked() == android.view.MotionEvent.ACTION_SCROLL
+                && ((e.getMetaState() & KeyEvent.META_CTRL_ON) != 0 || ctrlHeld)) {
+            float v = e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL);
+            if (v != 0) {
+                zoom(v > 0 ? 1 : -1);
+                return true;
+            }
+        }
+        return super.dispatchGenericMotionEvent(e);
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         if (e.getKeyCode() == KeyEvent.KEYCODE_CTRL_LEFT || e.getKeyCode() == KeyEvent.KEYCODE_CTRL_RIGHT) {
