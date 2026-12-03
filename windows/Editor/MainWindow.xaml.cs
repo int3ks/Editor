@@ -12,7 +12,6 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
-using System.Xml.Linq;
 using ICSharpCode.AvalonEdit.Document;
 using ICSharpCode.AvalonEdit.Search;
 using Microsoft.Win32;
@@ -513,43 +512,6 @@ namespace InteksEditor
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "Editor"); }
         }
 
-        // ---------------------------------------------------------------- Notepad++ übernehmen
-
-        /// <summary>Ungespeicherte Notepad++-Tabs (session.xml + backup) als Notizen in den Notizordner kopieren.</summary>
-        private void ImportNotepadPlusPlus()
-        {
-            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Notepad++");
-            string session = System.IO.Path.Combine(dir, "session.xml");
-            if (!File.Exists(session))
-            {
-                MessageBox.Show(this, $"Keine Notepad++-Session gefunden:\n{session}", "Editor");
-                return;
-            }
-            int count = 0;
-            try
-            {
-                foreach (var f in XDocument.Load(session).Descendants("File"))
-                {
-                    string backup = (string)f.Attribute("backupFilePath");
-                    if (string.IsNullOrEmpty(backup) || !File.Exists(backup)) continue;
-                    string fn = System.IO.Path.GetFileName((string)f.Attribute("filename") ?? "");
-                    if (string.IsNullOrEmpty(fn)) fn = "notiz";
-                    string name = System.IO.Path.HasExtension(fn) ? fn : fn + ".txt";
-                    string b = System.IO.Path.GetFileNameWithoutExtension(name), ext = System.IO.Path.GetExtension(name);
-                    for (int i = 2; NameTaken(name); i++) name = $"{b} ({i}){ext}";
-                    File.Copy(backup, System.IO.Path.Combine(notesDir, name));
-                    count++;
-                }
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, $"Übernehmen fehlgeschlagen: {ex.Message}", "Editor");
-            }
-            ReconcileNotes();
-            MessageBox.Show(this, count == 0 ? "Keine ungespeicherten Tabs gefunden."
-                : $"{count} Tab(s) übernommen – sie liegen jetzt als Notizen in\n{notesDir}", "Editor");
-        }
-
         // ---------------------------------------------------------------- Statuszeile / Farben
 
         private void UpdateStatus()
@@ -797,7 +759,6 @@ namespace InteksEditor
         private void Close_Click(object s, RoutedEventArgs e) { if (cur != null) CloseDoc(cur); }
         private void Exit_Click(object s, RoutedEventArgs e) => Close();
         private void OpenNotesFolder_Click(object s, RoutedEventArgs e) => Process.Start(new ProcessStartInfo("explorer.exe", $"\"{notesDir}\""));
-        private void ImportNpp_Click(object s, RoutedEventArgs e) => ImportNotepadPlusPlus();
         private void Update_Click(object s, RoutedEventArgs e) =>
             Process.Start(new ProcessStartInfo("https://github.com/int3ks/editor/releases") { UseShellExecute = true });
         private void Undo_Click(object s, RoutedEventArgs e) => Ed.Undo();

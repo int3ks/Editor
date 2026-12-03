@@ -74,7 +74,6 @@
                 <MenuItem Header="Schließen" InputGestureText="Strg+W" Click="Close_Click" />
                 <Separator />
                 <MenuItem Header="Notizordner öffnen" Click="OpenNotesFolder_Click" />
-                <MenuItem Header="Notepad++-Tabs übernehmen" Click="ImportNpp_Click" />
                 <MenuItem Header="Nach Updates suchen" Click="Update_Click" />
                 <Separator />
                 <MenuItem Header="Beenden" InputGestureText="Alt+F4" Click="Exit_Click" />
