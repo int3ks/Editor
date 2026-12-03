@@ -38,6 +38,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           V="1.$GITHUB_RUN_NUMBER"
-          cp out/Editor.exe "Editor-$V.exe"
-          gh release create "windows-v$V" "Editor-$V.exe" --latest=false \
+          mkdir zip && cp out/Editor.exe zip/Editor.exe
+          (cd zip && 7z a -tzip "../Editor-$V.zip" Editor.exe > /dev/null)
+          gh release create "windows-v$V" "Editor-$V.zip" --latest=false \
             --title "Editor Windows $V" --notes "Build von ${GITHUB_SHA::7}: $(git log -1 --format=%s)"
