@@ -850,8 +850,12 @@ public class EditorActivity extends Activity {
                         if (x.crc != x.oldCrc || x.len != x.oldLen) x.disk = TextCodec.decode(b);
                         found.add(x);
                     } catch (java.io.FileNotFoundException e) {
-                        x.missing = true; // gelöscht oder verschoben
-                        found.add(x);
+                        // Nur als "gelöscht" werten, wenn wir überhaupt Zugriff haben: nach Update/Neustart ist die
+                        // vorübergehende Freigabe ("Öffnen mit" aus einem Dateimanager) weg -> "No content provider".
+                        if (reallyMissing(x.d.uri, e)) {
+                            x.missing = true;
+                            found.add(x);
+                        }
                     } catch (Exception e) {
                         // z. B. Leserecht nach Neustart weg (SecurityException): nicht als "gelöscht" werten
                     }
@@ -883,6 +887,14 @@ public class EditorActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    /** FileNotFoundException heißt nicht immer "gelöscht" - ohne Leserecht wissen wir es schlicht nicht. */
+    private boolean reallyMissing(Uri uri, Exception e) {
+        if ("file".equals(uri.getScheme())) return uri.getPath() != null && !new java.io.File(uri.getPath()).exists();
+        if (String.valueOf(e.getMessage()).startsWith("No content provider")) return false;
+        return checkCallingOrSelfUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
 
     private void showNextExt() {
