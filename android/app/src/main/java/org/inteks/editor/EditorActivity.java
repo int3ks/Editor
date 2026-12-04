@@ -35,6 +35,8 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 import java.io.InputStream;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -89,7 +91,8 @@ public class EditorActivity extends Activity {
     private Doc cur;
     private Doc saveAsDoc;
     private LinearLayout menuBar, tabBar, findBar;
-    private TextView jumpEnd;
+    private TextView jumpEnd, statusEol, statusEnc;
+    private LinearLayout statusBar;
     private FrameLayout editors;
     private TextView status;
     private EditText findField;
@@ -266,15 +269,43 @@ public class EditorActivity extends Activity {
         results.setVisibility(View.GONE);
         root.addView(results);
 
-        status = new TextView(this);
-        status.setTextSize(12);
-        status.setSingleLine(true);
-        status.setPadding(dp(10), dp(4), dp(10), dp(4));
-        root.addView(status);
+        // Statusleiste; Zeilenende und Kodierung antippen = umstellen (wie Notepad++)
+        statusBar = new LinearLayout(this);
+        statusBar.setGravity(Gravity.CENTER_VERTICAL);
+        status = statusText();
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        statusBar.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        statusEol = statusText();
+        statusEnc = statusText();
+        TypedValue ripple = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+        statusEol.setBackgroundResource(ripple.resourceId);
+        statusEnc.setBackgroundResource(ripple.resourceId);
+        statusEol.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                showFormatMenu(v, true);
+            }
+        });
+        statusEnc.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                showFormatMenu(v, false);
+            }
+        });
+        statusBar.addView(statusEol);
+        statusBar.addView(statusEnc);
+        root.addView(statusBar);
 
         setContentView(root);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         applyColors();
+    }
+
+    private TextView statusText() {
+        TextView t = new TextView(this);
+        t.setTextSize(12);
+        t.setSingleLine(true);
+        t.setPadding(dp(10), dp(4), dp(10), dp(4));
+        return t;
     }
 
     private TextView barButton(String text, View.OnClickListener l) {
@@ -346,8 +377,10 @@ public class EditorActivity extends Activity {
         findField.setHintTextColor(0xFF9A9A9A);
         for (int i = 1; i < findBar.getChildCount(); i++) ((TextView) findBar.getChildAt(i)).setTextColor(cBarText);
         editors.setBackgroundColor(cBg);
-        status.setBackgroundColor(cStatus);
+        statusBar.setBackgroundColor(cStatus);
         status.setTextColor(cStatusText);
+        statusEol.setTextColor(cStatusText);
+        statusEnc.setTextColor(cStatusText);
         for (Doc d : docs) styleEdit(d.edit);
         refreshTabs();
     }
@@ -1825,14 +1858,14 @@ public class EditorActivity extends Activity {
         int selLines = b > a ? line - e.lineOf(a) + 1 : 0;
         String ro = cur.readOnly ? "    " + getString(R.string.ed_readonly) : "";
         if (narrow()) // Handy hochkant: kompakt, ohne length/lines
-            status.setText(String.format(Locale.ROOT, "Ln %d, Col %d · Sel %d|%d · %s · %s%s",
-                    line + 1, col, b - a, selLines, eolShort(cur.codec.lineEndLabel()),
-                    cur.codec.charsetLabel(), ro));
+            status.setText(String.format(Locale.ROOT, "Ln %d, Col %d · Sel %d|%d%s",
+                    line + 1, col, b - a, selLines, ro));
         else
             status.setText(String.format(Locale.ROOT,
-                    "length : %,d    lines : %,d    Ln : %d    Col : %d    Sel : %d | %d    %s    %s%s",
-                    e.length(), e.lineCount(), line + 1, col, b - a, selLines,
-                    cur.codec.lineEndLabel(), cur.codec.charsetLabel(), ro));
+                    "length : %,d    lines : %,d    Ln : %d    Col : %d    Sel : %d | %d%s",
+                    e.length(), e.lineCount(), line + 1, col, b - a, selLines, ro));
+        statusEol.setText(narrow() ? eolShort(cur.codec.lineEndLabel()) : cur.codec.lineEndLabel());
+        statusEnc.setText(cur.codec.charsetLabel());
     }
 
     // ---------------------------------------------------------------- Menüs
@@ -1908,6 +1941,67 @@ public class EditorActivity extends Activity {
         add(m, g, M_COMPARE, R.string.ed_compare, null);
     }
 
+    /** Zeilenende/Kodierung geändert: wirkt beim nächsten Speichern (Notiz: lädt automatisch hoch). */
+    private void formatChanged(Doc d) {
+        d.rev++;
+        markDirty(d, true);
+        scheduleSave();
+        if (d.note) requestUpload();
+        updateStatus();
+    }
+
+    private static final String[] EOLS = {TextCodec.CRLF, TextCodec.LF, TextCodec.CR};
+    private static final String[] EOL_LABELS = {"Windows (CR LF)", "Unix (LF)", "Macintosh (CR)"};
+    private static final String[] ENC_LABELS = {"UTF-8", "UTF-8-BOM", "ANSI", "UTF-16 LE BOM", "UTF-16 BE BOM"};
+
+    private void showFormatMenu(View anchor, final boolean eol) {
+        if (cur == null) return;
+        final Doc d = cur;
+        PopupMenu pm = new PopupMenu(this, anchor);
+        Menu m = pm.getMenu();
+        String[] labels = eol ? EOL_LABELS : ENC_LABELS;
+        String now = eol ? d.codec.lineEndLabel() : d.codec.charsetLabel();
+        for (int i = 0; i < labels.length; i++) m.add(1, i, i, labels[i]).setChecked(labels[i].equals(now));
+        m.setGroupCheckable(1, true, true);
+        m.setGroupEnabled(1, !d.readOnly);
+        pm.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+            public boolean onMenuItemClick(MenuItem item) {
+                if (!docs.contains(d) || d.readOnly) return true;
+                final int i = item.getItemId();
+                if (eol) {
+                    if (!EOLS[i].equals(d.codec.lineEnd)) {
+                        d.codec.lineEnd = EOLS[i];
+                        formatChanged(d);
+                    }
+                } else if (!ENC_LABELS[i].equals(d.codec.charsetLabel())) {
+                    if (i == 2 && !Charset.forName("windows-1252").newEncoder().canEncode(d.edit.getText())) {
+                        new AlertDialog.Builder(EditorActivity.this)
+                                .setTitle(d.name)
+                                .setMessage(R.string.ed_ansi_lossy)
+                                .setPositiveButton(R.string.ed_convert, new DialogInterface.OnClickListener() {
+                                    public void onClick(DialogInterface di, int w) {
+                                        setEncoding(d, i);
+                                    }
+                                })
+                                .setNegativeButton(android.R.string.cancel, null)
+                                .show();
+                    } else {
+                        setEncoding(d, i);
+                    }
+                }
+                return true;
+            }
+        });
+        pm.show();
+    }
+
+    private void setEncoding(Doc d, int i) {
+        d.codec.charset = i == 2 ? Charset.forName("windows-1252")
+                : i == 3 ? StandardCharsets.UTF_16LE : i == 4 ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_8;
+        d.codec.bom = i != 0 && i != 2;
+        formatChanged(d);
+    }
+
     private void add(Menu m, int id, int label, String shortcut) {
         add(m, 0, id, label, shortcut);
     }
@@ -1931,8 +2025,7 @@ public class EditorActivity extends Activity {
             case M_EOL:
                 if (cur != null && !cur.readOnly) {
                     cur.codec.lineEnd = TextCodec.CRLF.equals(cur.codec.lineEnd) ? TextCodec.LF : TextCodec.CRLF;
-                    markDirty(cur, true);
-                    updateStatus();
+                    formatChanged(cur);
                 }
                 break;
             case M_FIND: showFind(); break;

@@ -117,8 +117,15 @@
             </ScrollViewer>
         </Border>
 
-        <TextBlock x:Name="Status" DockPanel.Dock="Bottom" Background="#FF007ACC" Foreground="White"
-                   FontSize="12" Padding="10,4" FontFamily="Segoe UI" />
+        <!-- Statusleiste; Zeilenende und Kodierung anklicken = umstellen (wie Notepad++) -->
+        <DockPanel DockPanel.Dock="Bottom" Background="#FF007ACC" TextElement.Foreground="White"
+                   TextElement.FontSize="12" TextElement.FontFamily="Segoe UI">
+            <TextBlock x:Name="StatusEnc" DockPanel.Dock="Right" Padding="10,4" Cursor="Hand"
+                       ToolTip="Kodierung ändern" MouseLeftButtonUp="StatusEnc_Click" />
+            <TextBlock x:Name="StatusEol" DockPanel.Dock="Right" Padding="10,4" Cursor="Hand"
+                       ToolTip="Zeilenende ändern" MouseLeftButtonUp="StatusEol_Click" />
+            <TextBlock x:Name="Status" Padding="10,4" TextTrimming="CharacterEllipsis" />
+        </DockPanel>
 
         <!-- Alle suchen: Trefferliste, Klick springt zur Stelle -->
         <Border x:Name="ResultsPanel" DockPanel.Dock="Bottom" Background="#FF252526" Visibility="Collapsed"

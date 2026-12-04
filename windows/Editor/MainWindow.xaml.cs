@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -793,7 +794,9 @@ namespace InteksEditor
                 selLines = doc.GetLineByOffset(b).LineNumber - doc.GetLineByOffset(a).LineNumber + 1;
             }
             Status.Text = $"length : {doc.TextLength:N0}    lines : {doc.LineCount:N0}    Ln : {Ed.TextArea.Caret.Line}    " +
-                          $"Col : {Ed.TextArea.Caret.Column}    Sel : {selLen} | {selLines}    {cur.Codec.LineEndLabel}    {cur.Codec.CharsetLabel}";
+                          $"Col : {Ed.TextArea.Caret.Column}    Sel : {selLen} | {selLines}";
+            StatusEol.Text = cur.Codec.LineEndLabel;
+            StatusEnc.Text = cur.Codec.CharsetLabel;
         }
 
         private void ApplyColors()
@@ -1049,11 +1052,87 @@ namespace InteksEditor
         {
             if (cur == null) return;
             cur.Codec.LineEnd = cur.Codec.LineEnd == TextCodec.CRLF ? TextCodec.LF : TextCodec.CRLF;
+            FormatChanged();
+        }
+
+        /// <summary>Zeilenende/Kodierung geändert: wirkt beim nächsten Speichern (Notiz: automatisch).</summary>
+        private void FormatChanged()
+        {
             cur.Dirty = true;
             if (cur.Note) autosaveTimer.Start();
             RefreshTabs();
             UpdateStatus();
             ScheduleState();
+        }
+
+        private ContextMenu FormatMenu(FrameworkElement target)
+        {
+            var menu = new ContextMenu
+            {
+                Background = (Brush)FindResource("BarBrush"),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x3F, 0x3F, 0x46)),
+                PlacementTarget = target, Placement = System.Windows.Controls.Primitives.PlacementMode.Top
+            };
+            return menu;
+        }
+
+        private void StatusEol_Click(object s, MouseButtonEventArgs e)
+        {
+            if (cur == null) return;
+            var menu = FormatMenu(StatusEol);
+            foreach (var (label, le) in new[] { ("Windows (CR LF)", TextCodec.CRLF), ("Unix (LF)", TextCodec.LF), ("Macintosh (CR)", TextCodec.CR) })
+            {
+                var mi = new MenuItem { Header = label, IsCheckable = true, IsChecked = cur.Codec.LineEnd == le };
+                mi.Click += (o, a) =>
+                {
+                    if (cur.Codec.LineEnd == le) return;
+                    cur.Codec.LineEnd = le;
+                    FormatChanged();
+                };
+                menu.Items.Add(mi);
+            }
+            menu.IsOpen = true;
+        }
+
+        private void StatusEnc_Click(object s, MouseButtonEventArgs e)
+        {
+            if (cur == null) return;
+            var menu = FormatMenu(StatusEnc);
+            var choices = new (string Label, Func<Encoding> Enc, bool Bom)[]
+            {
+                ("UTF-8", () => new UTF8Encoding(false), false),
+                ("UTF-8-BOM", () => new UTF8Encoding(false), true),
+                ("ANSI", () => TextCodec.Ansi, false),
+                ("UTF-16 LE BOM", () => new UnicodeEncoding(false, false), true),
+                ("UTF-16 BE BOM", () => new UnicodeEncoding(true, false), true),
+            };
+            foreach (var c in choices)
+            {
+                var mi = new MenuItem { Header = c.Label, IsCheckable = true, IsChecked = cur.Codec.CharsetLabel == c.Label };
+                mi.Click += (o, a) =>
+                {
+                    if (cur.Codec.CharsetLabel == c.Label) return;
+                    var enc = c.Enc();
+                    if (enc.CodePage == 1252 && !FitsAnsi(cur.Document.Text) &&
+                        InputBox.Choice(this, "Editor", "Nicht alle Zeichen gibt es in ANSI (Windows-1252) – sie werden beim Speichern zu „?“.\n\nTrotzdem umstellen?",
+                            "Abbrechen", "Umstellen") != 1) return;
+                    cur.Codec.Enc = enc;
+                    cur.Codec.Bom = c.Bom;
+                    FormatChanged();
+                };
+                menu.Items.Add(mi);
+            }
+            menu.IsOpen = true;
+        }
+
+        private static bool FitsAnsi(string text)
+        {
+            try
+            {
+                Encoding.GetEncoding(1252, EncoderFallback.ExceptionFallback, DecoderFallback.ReplacementFallback).GetBytes(text);
+                return true;
+            }
+            catch (EncoderFallbackException) { return false; }
         }
 
         private void Find_Click(object s, RoutedEventArgs e) => search.Open();

@@ -56,8 +56,11 @@ namespace InteksEditor
             string s = Normalize(editorText);
             if (LineEnd != LF) s = s.Replace("\n", LineEnd);
             byte[] body = Enc.GetBytes(s);
-            byte[] head = !Bom ? Array.Empty<byte>() : Enc.GetPreamble();
-            if (Bom && head.Length == 0) head = Enc is UTF8Encoding ? new byte[] { 0xEF, 0xBB, 0xBF } : head;
+            // BOM selbst schreiben: GetPreamble() ist bei UTF8Encoding(false)/UnicodeEncoding(_, false) leer
+            byte[] head = !Bom ? Array.Empty<byte>()
+                : Enc.CodePage == 1200 ? new byte[] { 0xFF, 0xFE }
+                : Enc.CodePage == 1201 ? new byte[] { 0xFE, 0xFF }
+                : Enc is UTF8Encoding ? new byte[] { 0xEF, 0xBB, 0xBF } : Enc.GetPreamble();
             var outp = new byte[head.Length + body.Length];
             Buffer.BlockCopy(head, 0, outp, 0, head.Length);
             Buffer.BlockCopy(body, 0, outp, head.Length, body.Length);
