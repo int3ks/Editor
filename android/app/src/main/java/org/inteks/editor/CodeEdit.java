@@ -7,6 +7,9 @@ import android.graphics.Typeface;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Layout;
+import android.text.Spannable;
+import android.text.Spanned;
+import android.text.style.ReplacementSpan;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -32,6 +35,12 @@ public class CodeEdit extends EditText {
     private int lineCount = 1;
     private int gutterW;
     private final int pad;
+    // Sonderzeichen: Leerzeichen ·, Tab →, Zeilenende (CRLF/LF/CR); unsichtbare/exotische Zeichen als <U+XXXX>
+    private boolean showSpecial, emojiCodes;
+    private String eolLabel = "CRLF";
+    private final Paint wsPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint eolPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private int changeStart = -1, changeEnd = -1;
 
     public CodeEdit(Context c) {
         super(c);
@@ -49,10 +58,14 @@ public class CodeEdit extends EditText {
             }
 
             public void onTextChanged(CharSequence s, int a, int b, int c) {
+                changeStart = changeStart < 0 ? a : Math.min(changeStart, a);
+                changeEnd = Math.max(changeEnd, a + c);
             }
 
             public void afterTextChanged(Editable s) {
                 recomputeLines();
+                if (changeStart >= 0 && (showSpecial || emojiCodes)) applyCodeSpans(changeStart, changeEnd);
+                changeStart = changeEnd = -1;
             }
         });
         updateGutter();
@@ -66,7 +79,101 @@ public class CodeEdit extends EditText {
     void setGutterColors(int bg, int text) {
         gutterPaint.setColor(bg);
         numPaint.setColor(text);
+        wsPaint.setColor((text & 0x00FFFFFF) | 0xA0000000);
+        eolPaint.setColor((text & 0x00FFFFFF) | 0xB0000000);
         invalidate();
+    }
+
+    /** Sonderzeichen anzeigen / Emoji als Code. */
+    void setSpecial(boolean special, boolean emoji) {
+        if (special == showSpecial && emoji == emojiCodes) return;
+        showSpecial = special;
+        emojiCodes = emoji;
+        applyCodeSpans(0, length());
+        invalidate();
+    }
+
+    void setEolLabel(String label) {
+        if (label.equals(eolLabel)) return;
+        eolLabel = label;
+        if (showSpecial) invalidate();
+    }
+
+    /** Zeichen, die man sonst nicht sieht: Steuer-/Formatzeichen (Zero-Width, BOM, Bidi, weiches Trennzeichen),
+     *  Leerzeichen-Varianten (geschütztes Leerzeichen u. a.), Zeilen-/Absatztrenner. Tab/Zeilenumbruch nicht. */
+    static boolean invisible(int cp) {
+        if (cp == '\t' || cp == '\n' || cp == ' ') return false;
+        int t = Character.getType(cp);
+        return t == Character.CONTROL || t == Character.FORMAT || t == Character.SPACE_SEPARATOR
+                || t == Character.LINE_SEPARATOR || t == Character.PARAGRAPH_SEPARATOR;
+    }
+
+    static boolean emoji(int cp) {
+        return (cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF) || (cp >= 0x2B00 && cp <= 0x2BFF)
+                || cp == 0xFE0F || cp == 0x20E3 || (cp >= 0xE0020 && cp <= 0xE007F);
+    }
+
+    /** Ersetzt die Darstellung (nicht den Text!) von Sonderzeichen im Bereich durch <U+XXXX>. */
+    private void applyCodeSpans(int from, int to) {
+        Editable t = getText();
+        if (t == null) return;
+        int len = t.length();
+        from = Math.max(0, Math.min(from, len));
+        to = Math.max(from, Math.min(to, len));
+        while (from > 0 && t.charAt(from - 1) != '\n') from--; // ganze Zeilen
+        while (to < len && t.charAt(to) != '\n') to++;
+        for (CodeSpan old : t.getSpans(from, to, CodeSpan.class)) t.removeSpan(old);
+        if (!showSpecial && !emojiCodes) return;
+        for (int i = from; i < to; ) {
+            int cp = Character.codePointAt(t, i);
+            int n = Character.charCount(cp);
+            if ((showSpecial && invisible(cp)) || (emojiCodes && emoji(cp)))
+                t.setSpan(new CodeSpan(String.format("U+%04X", cp), eolPaint), i, Math.min(len, i + n), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            i += n;
+        }
+    }
+
+    /** Zeichnet ein Zeichen als kleines Kästchen mit seinem Code. */
+    static class CodeSpan extends ReplacementSpan {
+        final String label;
+        final Paint color;
+
+        CodeSpan(String label, Paint color) {
+            this.label = label;
+            this.color = color;
+        }
+
+        private float labelSize(Paint p) {
+            return p.getTextSize() * 0.7f;
+        }
+
+        @Override
+        public int getSize(Paint p, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            float old = p.getTextSize();
+            p.setTextSize(labelSize(p));
+            int w = (int) Math.ceil(p.measureText(label) + old * 0.4f);
+            p.setTextSize(old);
+            if (fm != null) p.getFontMetricsInt(fm);
+            return w;
+        }
+
+        @Override
+        public void draw(Canvas c, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint p) {
+            float old = p.getTextSize();
+            int oldColor = p.getColor();
+            Paint.Style oldStyle = p.getStyle();
+            float w = getSize(p, text, start, end, null);
+            p.setColor(color.getColor());
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, old / 14f));
+            c.drawRoundRect(x + old * 0.1f, top + (bottom - top) * 0.12f, x + w - old * 0.1f, bottom - (bottom - top) * 0.12f, old * 0.2f, old * 0.2f, p);
+            p.setStyle(Paint.Style.FILL);
+            p.setTextSize(labelSize(p));
+            c.drawText(label, x + old * 0.2f, y - (old - labelSize(p)) * 0.35f, p);
+            p.setTextSize(old);
+            p.setColor(oldColor);
+            p.setStyle(oldStyle);
+        }
     }
 
     void setFontSp(float sp) {
@@ -108,6 +215,10 @@ public class CodeEdit extends EditText {
 
     private void updateGutter() {
         numPaint.setTextSize(getTextSize() * 0.85f);
+        wsPaint.setTextSize(getTextSize());
+        wsPaint.setTypeface(Typeface.MONOSPACE);
+        eolPaint.setTextSize(getTextSize() * 0.6f);
+        eolPaint.setTypeface(Typeface.DEFAULT_BOLD);
         int digits = Math.max(3, String.valueOf(lineCount).length());
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < digits; i++) sb.append('9');
@@ -120,18 +231,60 @@ public class CodeEdit extends EditText {
     protected void onDraw(Canvas c) {
         super.onDraw(c);
         Layout l = getLayout();
-        if (!lineNumbers || l == null) return;
+        if (l == null) return;
         int top = getScrollY(), bottom = top + getHeight();
         float left = getScrollX();
-        c.drawRect(left, top, left + gutterW, bottom, gutterPaint);
         int pt = getTotalPaddingTop();
         int first = l.getLineForVertical(Math.max(0, top - pt)), last = l.getLineForVertical(bottom - pt);
         CharSequence t = getText();
+        if (showSpecial) drawSpecial(c, l, t, first, last, pt);
+        if (!lineNumbers) return;
+        c.drawRect(left, top, left + gutterW, bottom, gutterPaint);
         for (int i = first; i <= last && i < l.getLineCount(); i++) {
             int start = l.getLineStart(i);
             if (start > 0 && start <= t.length() && t.charAt(start - 1) != '\n') continue; // umgebrochene Fortsetzung
             String s = String.valueOf(lineOf(start) + 1);
             c.drawText(s, left + gutterW - pad - numPaint.measureText(s), l.getLineBaseline(i) + pt, numPaint);
+        }
+    }
+
+    /** Leerzeichen ·, Tab →, Zeilenende CRLF/LF/CR - nur sichtbarer Bereich, sehr lange Zeilen begrenzt. */
+    private void drawSpecial(Canvas c, Layout l, CharSequence t, int first, int last, int pt) {
+        int pl = getTotalPaddingLeft();
+        float viewL = getScrollX() - pl, viewR = getScrollX() + getWidth() - pl;
+        float dotW = wsPaint.measureText("·"), spaceW = getPaint().measureText(" ");
+        Paint.FontMetrics fm = eolPaint.getFontMetrics();
+        for (int i = first; i <= last && i < l.getLineCount(); i++) {
+            int start = l.getLineStart(i), end = l.getLineEnd(i);
+            float base = l.getLineBaseline(i) + pt;
+            int from = start, to = end;
+            if (end - start > 2000) { // lange Zeile ohne Umbruch: nur den sichtbaren Ausschnitt
+                from = Math.max(start, l.getOffsetForHorizontal(i, viewL) - 1);
+                to = Math.min(end, l.getOffsetForHorizontal(i, viewR) + 1);
+            }
+            int drawn = 0;
+            for (int j = from; j < to && j < t.length() && drawn < 400; j++) {
+                char ch = t.charAt(j);
+                if (ch == ' ') {
+                    float x = l.getPrimaryHorizontal(j) + pl + (spaceW - dotW) / 2;
+                    c.drawText("·", x, base, wsPaint);
+                    drawn++;
+                } else if (ch == '\t') {
+                    c.drawText("→", l.getPrimaryHorizontal(j) + pl, base, wsPaint);
+                    drawn++;
+                } else if (ch == '\n') {
+                    float x = l.getPrimaryHorizontal(j) + pl + spaceW * 0.3f;
+                    float w = eolPaint.measureText(eolLabel), h = fm.descent - fm.ascent;
+                    float yTop = base + fm.ascent - h * 0.15f;
+                    Paint.Style st = eolPaint.getStyle();
+                    eolPaint.setStyle(Paint.Style.STROKE);
+                    eolPaint.setStrokeWidth(Math.max(1f, getTextSize() / 16f));
+                    c.drawRoundRect(x, yTop, x + w + h * 0.6f, base + fm.descent + h * 0.15f, h * 0.25f, h * 0.25f, eolPaint);
+                    eolPaint.setStyle(st);
+                    c.drawText(eolLabel, x + h * 0.3f, base, eolPaint);
+                    drawn++;
+                }
+            }
         }
     }
 

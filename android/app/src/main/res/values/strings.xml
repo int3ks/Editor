@@ -90,4 +90,7 @@
     <string name="ed_all_files">Access to all files …</string>
     <string name="ed_all_files_why">So that files opened via “Open with” stay readable and saveable after an update or restart, the editor needs access to all files. It then works with the real path instead of a temporary share.</string>
     <string name="ed_all_files_grant">Allow</string>
+    <string name="ed_special">Show special characters</string>
+    <string name="ed_emoji_codes">Emoji as code (U+…)</string>
+    <string name="ed_font_keys">Shortcuts: Ctrl++ bigger · Ctrl+- smaller · Ctrl+0 default size · Ctrl+mouse wheel</string>
 </resources>

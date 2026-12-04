@@ -97,7 +97,7 @@ public class EditorActivity extends Activity {
     private FrameLayout editors;
     private TextView status;
     private EditText findField;
-    private boolean dark, wrap, numbers;
+    private boolean dark, wrap, numbers, special, emojiCodes;
     private float fontSp;
     private boolean ctrlHeld, touchCtrl; // Strg gedrückt (Tastatur bzw. beim Antippen eines Tabs)
     private LinearLayout results;
@@ -120,6 +120,8 @@ public class EditorActivity extends Activity {
         dark = prefs.getBoolean("dark", true);
         wrap = prefs.getBoolean("wrap", false);
         numbers = prefs.getBoolean("numbers", true);
+        special = prefs.getBoolean("special", false);
+        emojiCodes = prefs.getBoolean("emojiCodes", false);
         fontSp = prefs.getFloat("font", 14f);
         fontFamily = prefs.getString("fontFamily", "monospace");
         buildUi();
@@ -396,6 +398,7 @@ public class EditorActivity extends Activity {
         e.setTypeface(android.graphics.Typeface.create(fontFamily, android.graphics.Typeface.NORMAL));
         e.setFontSp(fontSp);
         e.setLineNumbers(numbers);
+        e.setSpecial(special, emojiCodes);
         e.setHorizontallyScrolling(!wrap);
     }
 
@@ -1967,6 +1970,7 @@ public class EditorActivity extends Activity {
                     e.length(), e.lineCount(), line + 1, col, b - a, selLines, ro));
         statusEol.setText(narrow() ? eolShort(cur.codec.lineEndLabel()) : cur.codec.lineEndLabel());
         statusEnc.setText(cur.codec.charsetLabel());
+        e.setEolLabel(eolShort(cur.codec.lineEndLabel())); // Zeilenende-Markierung bei "Sonderzeichen anzeigen"
     }
 
     // ---------------------------------------------------------------- Menüs
@@ -1974,7 +1978,7 @@ public class EditorActivity extends Activity {
     private static final int M_NEW = 1, M_OPEN = 2, M_SAVE = 3, M_SAVE_AS = 4, M_CLOSE = 5, M_EXIT = 6,
             M_UNDO = 10, M_REDO = 11, M_ALL = 12, M_EOL = 13,
             M_FIND = 20, M_NEXT = 21, M_PREV = 22, M_GOTO = 23,
-            M_DARK = 30, M_WRAP = 31, M_NUMBERS = 32, M_FONT = 36, M_ALL_FILES = 51,
+            M_DARK = 30, M_WRAP = 31, M_NUMBERS = 32, M_FONT = 36, M_SPECIAL = 37, M_EMOJI = 38, M_ALL_FILES = 51,
             M_LOGIN = 40, M_SYNC = 41, M_RENAME = 7, M_UPDATE = 50,
             M_FIND_ALL = 24, M_JSON = 60, M_XML = 61, M_COMPARE = 62;
 
@@ -2007,6 +2011,8 @@ public class EditorActivity extends Activity {
             add(m, M_DARK, dark ? R.string.ed_light : R.string.ed_dark, null);
             m.add(0, M_WRAP, 0, R.string.ed_wrap).setCheckable(true).setChecked(wrap);
             m.add(0, M_NUMBERS, 0, R.string.ed_numbers).setCheckable(true).setChecked(numbers);
+            m.add(0, M_SPECIAL, 0, R.string.ed_special).setCheckable(true).setChecked(special);
+            m.add(0, M_EMOJI, 0, R.string.ed_emoji_codes).setCheckable(true).setChecked(emojiCodes);
             m.add(1, M_FONT, 0, R.string.ed_font);
         } else if (which == MENU_TOOLS) {
             toolsItems(m, 0);
@@ -2145,6 +2151,8 @@ public class EditorActivity extends Activity {
             case M_WRAP: wrap = !wrap; prefs.edit().putBoolean("wrap", wrap).apply(); applyColors(); break;
             case M_NUMBERS: numbers = !numbers; prefs.edit().putBoolean("numbers", numbers).apply(); applyColors(); break;
             case M_FONT: fontDialog(); break;
+            case M_SPECIAL: special = !special; prefs.edit().putBoolean("special", special).apply(); applyColors(); break;
+            case M_EMOJI: emojiCodes = !emojiCodes; prefs.edit().putBoolean("emojiCodes", emojiCodes).apply(); applyColors(); break;
             case M_ALL_FILES: askAllFiles(true); break;
             case M_SYNC: requestSync(); break;
             case M_RENAME: if (cur != null && cur.note) renameNote(cur); break;
@@ -2197,6 +2205,12 @@ public class EditorActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         pl.topMargin = dp(8);
         box.addView(preview, pl);
+        TextView keys = new TextView(this);
+        keys.setText(R.string.ed_font_keys);
+        keys.setTextSize(13);
+        keys.setAlpha(0.75f);
+        keys.setPadding(0, dp(10), 0, dp(4));
+        box.addView(keys);
         final Runnable update = new Runnable() {
             public void run() {
                 sizeLabel.setText(getString(R.string.ed_font_size, size[0]));
