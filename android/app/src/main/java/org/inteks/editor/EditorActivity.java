@@ -53,7 +53,7 @@ import java.util.Locale;
  */
 public class EditorActivity extends Activity {
 
-    private static final int REQ_OPEN = 1, REQ_SAVE_AS = 2, REQ_LOGIN = 3;
+    private static final int REQ_OPEN = 1, REQ_SAVE_AS = 2, REQ_LOGIN = 3, REQ_FONT = 4;
     private static final int MENU_FILE = 100, MENU_EDIT = 101, MENU_SEARCH = 102, MENU_VIEW = 103, MENU_TOOLS = 105, MENU_COMBINED = 106;
     private static final int MAX_BYTES = 8 * 1024 * 1024;
 
@@ -395,7 +395,7 @@ public class EditorActivity extends Activity {
         e.setTextColor(cText);
         e.setHighlightColor(cSel);
         e.setGutterColors(cGutter, cGutterText);
-        e.setTypeface(android.graphics.Typeface.create(fontFamily, android.graphics.Typeface.NORMAL));
+        e.setTypeface(typeface(fontFamily));
         e.setFontSp(fontSp);
         e.setLineNumbers(numbers);
         e.setSpecial(special, emojiCodes);
@@ -1301,6 +1301,10 @@ public class EditorActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_FONT) {
+            if (res == RESULT_OK && data != null && data.getData() != null) importFont(data.getData());
+            return;
+        }
         if (req == REQ_LOGIN) {
             if (res == RESULT_OK) {
                 Toast.makeText(this, R.string.ed_sync_on, Toast.LENGTH_LONG).show();
@@ -2277,24 +2281,125 @@ public class EditorActivity extends Activity {
     private static final String[] FONTS = {"monospace", "serif-monospace", "sans-serif", "sans-serif-condensed", "serif"};
     private static final String[] FONT_LABELS = {"Monospace", "Monospace Serif", "Sans Serif", "Sans Serif Condensed", "Serif"};
 
+    // Eigene Schriften (.ttf/.otf) liegen in files/fonts; in den Prefs als "file:<Dateiname>"
+    private final java.util.HashMap<String, android.graphics.Typeface> fontCache = new java.util.HashMap<>();
+
+    private java.io.File fontsDir() {
+        java.io.File f = new java.io.File(getFilesDir(), "fonts");
+        f.mkdirs();
+        return f;
+    }
+
+    private android.graphics.Typeface typeface(String fam) {
+        if (fam == null || !fam.startsWith("file:"))
+            return android.graphics.Typeface.create(fam, android.graphics.Typeface.NORMAL);
+        android.graphics.Typeface t = fontCache.get(fam);
+        if (t == null) {
+            try {
+                t = android.graphics.Typeface.createFromFile(new java.io.File(fontsDir(), fam.substring(5)));
+            } catch (Exception e) {
+                t = android.graphics.Typeface.MONOSPACE; // Datei weg/kaputt
+            }
+            fontCache.put(fam, t);
+        }
+        return t;
+    }
+
+    /** Systemschriften + eigene Dateien: {Werte, Anzeigenamen}. */
+    private List<String[]> fontList() {
+        List<String[]> l = new ArrayList<>();
+        for (int i = 0; i < FONTS.length; i++) l.add(new String[]{FONTS[i], FONT_LABELS[i]});
+        java.io.File[] files = fontsDir().listFiles();
+        if (files != null) {
+            java.util.Arrays.sort(files);
+            for (java.io.File f : files) {
+                String n = f.getName();
+                int dot = n.lastIndexOf('.');
+                l.add(new String[]{"file:" + n, dot > 0 ? n.substring(0, dot) : n});
+            }
+        }
+        return l;
+    }
+
+    private void pickFontFile() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try {
+            startActivityForResult(i, REQ_FONT);
+        } catch (Exception e) {
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Gewählte Schriftdatei in files/fonts kopieren, prüfen, auswählen und den Dialog wieder öffnen. */
+    private void importFont(final Uri uri) {
+        new Thread(new Runnable() {
+            public void run() {
+                String name = displayName(uri).replaceAll("[\\\\/:*?\"<>|]", "_");
+                if (!name.toLowerCase(Locale.ROOT).matches(".*\\.(ttf|otf|ttc)$")) name += ".ttf";
+                java.io.File dst = new java.io.File(fontsDir(), name);
+                String err = null;
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     OutputStream out = new java.io.FileOutputStream(dst)) {
+                    if (in == null) throw new java.io.IOException("no input");
+                    out.write(OneDrive.readAll(in));
+                } catch (Exception e) {
+                    err = String.valueOf(e.getMessage());
+                }
+                if (err == null) {
+                    android.graphics.Typeface t = null;
+                    try {
+                        t = android.graphics.Typeface.createFromFile(dst);
+                    } catch (Exception ignore) {
+                    }
+                    if (t == null || t == android.graphics.Typeface.DEFAULT) err = getString(R.string.ed_font_invalid);
+                }
+                if (err != null) dst.delete();
+                final String error = err, fam = "file:" + name;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (error != null) {
+                            Toast.makeText(EditorActivity.this, error, Toast.LENGTH_LONG).show();
+                        } else {
+                            fontCache.remove(fam);
+                            fontFamily = fam;
+                            prefs.edit().putString("fontFamily", fontFamily).apply();
+                            zoom(Integer.MIN_VALUE);
+                        }
+                        fontDialog();
+                    }
+                });
+            }
+        }).start();
+    }
+
     /** Schriftart + Größe mit Vorschau; Strg++ / Strg+- / Strg+0 bleiben zusätzlich. */
     private void fontDialog() {
-        final int[] pick = {Math.max(0, java.util.Arrays.asList(FONTS).indexOf(fontFamily))};
+        final List<String[]> fonts = fontList();
+        int sel = 0;
+        for (int i = 0; i < fonts.size(); i++) if (fonts.get(i)[0].equals(fontFamily)) sel = i;
+        final int[] pick = {sel};
         final int[] size = {Math.round(fontSp)};
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), 0);
         final android.widget.RadioGroup group = new android.widget.RadioGroup(this);
         final TextView preview = new TextView(this);
-        for (int i = 0; i < FONTS.length; i++) {
+        for (int i = 0; i < fonts.size(); i++) {
             android.widget.RadioButton rb = new android.widget.RadioButton(this);
             rb.setId(1000 + i);
-            rb.setText(FONT_LABELS[i]);
-            rb.setTypeface(android.graphics.Typeface.create(FONTS[i], android.graphics.Typeface.NORMAL));
+            rb.setText(fonts.get(i)[1]);
+            rb.setTypeface(typeface(fonts.get(i)[0]));
             group.addView(rb);
         }
         group.check(1000 + pick[0]);
         box.addView(group);
+        final android.widget.Button fromFile = new android.widget.Button(this);
+        fromFile.setText(R.string.ed_font_from_file);
+        fromFile.setAllCaps(false);
+        LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        fl.gravity = Gravity.START;
+        box.addView(fromFile, fl);
         final TextView sizeLabel = new TextView(this);
         sizeLabel.setPadding(0, dp(12), 0, 0);
         box.addView(sizeLabel);
@@ -2320,7 +2425,7 @@ public class EditorActivity extends Activity {
         final Runnable update = new Runnable() {
             public void run() {
                 sizeLabel.setText(getString(R.string.ed_font_size, size[0]));
-                preview.setTypeface(android.graphics.Typeface.create(FONTS[pick[0]], android.graphics.Typeface.NORMAL));
+                preview.setTypeface(typeface(fonts.get(pick[0])[0]));
                 preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, size[0]);
             }
         };
@@ -2350,7 +2455,7 @@ public class EditorActivity extends Activity {
                 .setView(sv)
                 .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
-                        fontFamily = FONTS[pick[0]];
+                        fontFamily = fonts.get(pick[0])[0];
                         prefs.edit().putString("fontFamily", fontFamily).apply();
                         fontSp = size[0];
                         zoom(Integer.MIN_VALUE); // übernehmen + speichern
@@ -2368,6 +2473,13 @@ public class EditorActivity extends Activity {
                         bar.setProgress(14 - 8);
                     }
                 });
+                fromFile.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        fontSp = size[0]; // gewählte Größe nicht verlieren
+                        dlg.dismiss();
+                        pickFontFile();
+                    }
+                });
             }
         });
         dlg.show();
@@ -2376,7 +2488,7 @@ public class EditorActivity extends Activity {
     private void zoom(int step) {
         if (step != Integer.MIN_VALUE) fontSp = step == 0 ? 14f : Math.max(8f, Math.min(40f, fontSp + step));
         prefs.edit().putFloat("font", fontSp).apply();
-        android.graphics.Typeface tf = android.graphics.Typeface.create(fontFamily, android.graphics.Typeface.NORMAL);
+        android.graphics.Typeface tf = typeface(fontFamily);
         for (Doc d : docs) {
             d.edit.setTypeface(tf);
             d.edit.setFontSp(fontSp);

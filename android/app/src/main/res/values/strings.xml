@@ -96,4 +96,6 @@
     <string name="ed_char_code">Insert character by code …</string>
     <string name="ed_char_code_title">Character by code</string>
     <string name="ed_char_edit">Edit character</string>
+    <string name="ed_font_from_file">Font from file …</string>
+    <string name="ed_font_invalid">Not a usable font file (.ttf/.otf)</string>
 </resources>
