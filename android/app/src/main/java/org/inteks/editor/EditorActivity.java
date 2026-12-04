@@ -127,12 +127,14 @@ public class EditorActivity extends Activity {
         handleIntent(getIntent());
         if (docs.isEmpty()) newDoc();
         Updater.checkOnStart(this);
+        askAllFiles(false);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         syncHandler.post(syncTick); // sofort abgleichen, dann alle 5 s
+        resolvePaths();  // mit "Alle Dateien": content-URIs auf echte Pfade umstellen
         checkExternal(); // andere Dateien: außerhalb geändert/gelöscht? -> nachfragen
     }
 
@@ -889,6 +891,89 @@ public class EditorActivity extends Activity {
         }).start();
     }
 
+    // ---------------------------------------------------------------- Zugriff auf alle Dateien
+
+    private boolean hasAllFiles() {
+        if (Build.VERSION.SDK_INT >= 30) return android.os.Environment.isExternalStorageManager();
+        return checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Einmal beim Start (oder über das Datei-Menü) um "Zugriff auf alle Dateien" bitten. */
+    private void askAllFiles(boolean force) {
+        if (hasAllFiles() || (!force && prefs.getBoolean("allFilesAsked", false))) return;
+        prefs.edit().putBoolean("allFilesAsked", true).apply();
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.ed_all_files)
+                .setMessage(R.string.ed_all_files_why)
+                .setPositiveButton(R.string.ed_all_files_grant, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        try {
+                            if (Build.VERSION.SDK_INT >= 30) {
+                                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        Uri.parse("package:" + getPackageName())));
+                            } else {
+                                requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 7);
+                            }
+                        } catch (Exception e) {
+                            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                        }
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    /** Alle offenen Dateien (keine Notizen) auf echte Pfade umstellen, sobald "Alle Dateien" erlaubt ist. */
+    private void resolvePaths() {
+        if (!hasAllFiles()) return;
+        boolean changed = false;
+        for (Doc d : docs) {
+            if (d.note || d.uri == null) continue;
+            Uri f = toFileUri(d.uri);
+            if (!f.equals(d.uri)) {
+                d.uri = f;
+                changed = true;
+            }
+        }
+        if (changed) scheduleSave();
+    }
+
+    /** content-URI -> file://-URI, wenn sich der echte Pfad ermitteln lässt, die Datei existiert und wir
+     *  "Alle Dateien" haben. Sonst bleibt die URI, wie sie ist. */
+    private Uri toFileUri(Uri u) {
+        if (u == null || !"content".equals(u.getScheme()) || !hasAllFiles()) return u;
+        java.io.File f = pathOf(u);
+        return f != null && f.isFile() && f.canRead() ? Uri.fromFile(f) : u;
+    }
+
+    private java.io.File pathOf(Uri u) {
+        try {
+            String auth = u.getAuthority();
+            if (android.provider.DocumentsContract.isDocumentUri(this, u) || u.getPath() != null && u.getPath().startsWith("/document/")) {
+                String id = android.provider.DocumentsContract.getDocumentId(u);
+                if ("com.android.externalstorage.documents".equals(auth)) { // "primary:Download/x.txt", "1234-ABCD:x.txt"
+                    int c = id.indexOf(':');
+                    if (c < 0) return null;
+                    String vol = id.substring(0, c), rest = id.substring(c + 1);
+                    return new java.io.File("primary".equalsIgnoreCase(vol)
+                            ? android.os.Environment.getExternalStorageDirectory() : new java.io.File("/storage/" + vol), rest);
+                }
+                if (id.startsWith("raw:")) return new java.io.File(id.substring(4)); // Downloads-Anbieter
+            }
+            // Dateimanager wie Solid Explorer: content://pl.solidexplorer2.files/storage/emulated/0/...
+            String p = u.getPath();
+            if (p == null) return null;
+            for (String root : new String[]{"/storage/", "/sdcard/"}) {
+                int i = p.indexOf(root);
+                if (i >= 0) return new java.io.File(p.substring(i));
+            }
+        } catch (Exception ignore) {
+        }
+        return null;
+    }
+
     /** FileNotFoundException heißt nicht immer "gelöscht" - ohne Leserecht wissen wir es schlicht nicht. */
     private boolean reallyMissing(Uri uri, Exception e) {
         if ("file".equals(uri.getScheme())) return uri.getPath() != null && !new java.io.File(uri.getPath()).exists();
@@ -1064,7 +1149,8 @@ public class EditorActivity extends Activity {
         openUri(i.getData());
     }
 
-    private void openUri(final Uri uri) {
+    private void openUri(Uri original) {
+        final Uri uri = toFileUri(original);
         for (Doc d : docs) {
             if (uri.equals(d.uri)) {
                 select(d);
@@ -1240,7 +1326,7 @@ public class EditorActivity extends Activity {
             }).start();
         } else if (req == REQ_SAVE_AS && saveAsDoc != null && docs.contains(saveAsDoc)) {
             Doc d = saveAsDoc;
-            d.uri = uri;
+            d.uri = toFileUri(uri);
             d.name = displayName(uri);
             if (d.readOnly) { // Session-Tab wird eine normale, bearbeitbare Datei
                 d.readOnly = false;
@@ -1888,7 +1974,7 @@ public class EditorActivity extends Activity {
     private static final int M_NEW = 1, M_OPEN = 2, M_SAVE = 3, M_SAVE_AS = 4, M_CLOSE = 5, M_EXIT = 6,
             M_UNDO = 10, M_REDO = 11, M_ALL = 12, M_EOL = 13,
             M_FIND = 20, M_NEXT = 21, M_PREV = 22, M_GOTO = 23,
-            M_DARK = 30, M_WRAP = 31, M_NUMBERS = 32, M_FONT = 36,
+            M_DARK = 30, M_WRAP = 31, M_NUMBERS = 32, M_FONT = 36, M_ALL_FILES = 51,
             M_LOGIN = 40, M_SYNC = 41, M_RENAME = 7, M_UPDATE = 50,
             M_FIND_ALL = 24, M_JSON = 60, M_XML = 61, M_COMPARE = 62;
 
@@ -1906,6 +1992,7 @@ public class EditorActivity extends Activity {
             // OneDrive (früher eigenes Menü)
             if (OneDrive.isLoggedIn(this)) add(m, 1, M_SYNC, R.string.ed_sync_now, null);
             add(m, 1, M_LOGIN, OneDrive.isLoggedIn(this) ? R.string.ed_logout : R.string.ed_login, null);
+            if (!hasAllFiles()) add(m, 2, M_ALL_FILES, R.string.ed_all_files, null);
             add(m, 2, M_UPDATE, R.string.ed_update_check, null);
             add(m, 2, M_EXIT, R.string.ed_exit, null);
         } else if (which == MENU_EDIT) {
@@ -2058,6 +2145,7 @@ public class EditorActivity extends Activity {
             case M_WRAP: wrap = !wrap; prefs.edit().putBoolean("wrap", wrap).apply(); applyColors(); break;
             case M_NUMBERS: numbers = !numbers; prefs.edit().putBoolean("numbers", numbers).apply(); applyColors(); break;
             case M_FONT: fontDialog(); break;
+            case M_ALL_FILES: askAllFiles(true); break;
             case M_SYNC: requestSync(); break;
             case M_RENAME: if (cur != null && cur.note) renameNote(cur); break;
             case M_UPDATE: Updater.checkNow(this, true); break;
