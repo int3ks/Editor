@@ -83,7 +83,7 @@
                 <MenuItem Header="Wiederholen" InputGestureText="Strg+Y" Click="Redo_Click" />
                 <MenuItem Header="Alles markieren" InputGestureText="Strg+A" Click="SelectAll_Click" />
                 <MenuItem x:Name="MenuEol" Header="Zeilenende umstellen" Click="Eol_Click" />
-                <MenuItem Header="Zeichen per Code einfügen …" Click="CharCode_Click" />
+                <MenuItem Header="Zeichen per Code einfügen …" InputGestureText="Strg+Shift+U" Click="CharCode_Click" />
             </MenuItem>
             <MenuItem Header="_Suchen">
                 <MenuItem Header="Suchen…" InputGestureText="Strg+F" Click="Find_Click" />
@@ -96,8 +96,8 @@
                 <MenuItem x:Name="MenuDark" Click="Dark_Click" />
                 <MenuItem x:Name="MenuWrap" Click="Wrap_Click" />
                 <MenuItem x:Name="MenuNumbers" Click="Numbers_Click" />
-                <MenuItem x:Name="MenuSpecial" Click="Special_Click" />
-                <MenuItem x:Name="MenuEmoji" Click="Emoji_Click" />
+                <MenuItem x:Name="MenuSpecial" InputGestureText="Strg+Shift+8" Click="Special_Click" />
+                <MenuItem x:Name="MenuEmoji" InputGestureText="Strg+Shift+E" Click="Emoji_Click" />
                 <Separator />
                 <MenuItem Header="Schrift …" Click="Font_Click" />
             </MenuItem>

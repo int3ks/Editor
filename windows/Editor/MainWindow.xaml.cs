@@ -996,6 +996,9 @@ namespace InteksEditor
                     case Key.O: Open_Click(null, null); e.Handled = true; return;
                     case Key.W: if (cur != null) CloseDoc(cur); e.Handled = true; return;
                     case Key.G: Goto_Click(null, null); e.Handled = true; return;
+                    case Key.D8: case Key.NumPad8: if (!shift) break; Special_Click(null, null); e.Handled = true; return;
+                    case Key.E: if (!shift) break; Emoji_Click(null, null); e.Handled = true; return;
+                    case Key.U: if (!shift) break; CharCode_Click(null, null); e.Handled = true; return;
                     case Key.F: if (shift) { FindAll(); e.Handled = true; return; } break;
                     case Key.J: if (alt) { Format(true); e.Handled = true; return; } break;
                     case Key.X: if (alt) { Format(false); e.Handled = true; return; } break;

@@ -2015,8 +2015,10 @@ public class EditorActivity extends Activity {
             add(m, M_DARK, dark ? R.string.ed_light : R.string.ed_dark, null);
             m.add(0, M_WRAP, 0, R.string.ed_wrap).setCheckable(true).setChecked(wrap);
             m.add(0, M_NUMBERS, 0, R.string.ed_numbers).setCheckable(true).setChecked(numbers);
-            m.add(0, M_SPECIAL, 0, R.string.ed_special).setCheckable(true).setChecked(special);
-            m.add(0, M_EMOJI, 0, R.string.ed_emoji_codes).setCheckable(true).setChecked(emojiCodes);
+            m.add(0, M_SPECIAL, 0, getString(R.string.ed_special) + "      " + getString(R.string.ed_ctrl) + "+Shift+8")
+                    .setCheckable(true).setChecked(special);
+            m.add(0, M_EMOJI, 0, getString(R.string.ed_emoji_codes) + "      " + getString(R.string.ed_ctrl) + "+Shift+E")
+                    .setCheckable(true).setChecked(emojiCodes);
             m.add(1, M_FONT, 0, R.string.ed_font);
         } else if (which == MENU_TOOLS) {
             toolsItems(m, 0);
@@ -2035,7 +2037,7 @@ public class EditorActivity extends Activity {
         add(m, g, M_REDO, R.string.ed_redo, "Strg+Y");
         add(m, g, M_ALL, R.string.ed_select_all, "Strg+A");
         m.add(g, M_EOL, 0, getString(R.string.ed_eol, cur != null ? cur.codec.lineEndLabel() : ""));
-        m.add(g, M_CHAR_CODE, 0, R.string.ed_char_code);
+        add(m, g, M_CHAR_CODE, R.string.ed_char_code, "Strg+Shift+U");
     }
 
     /** Codes wie "1F600", "U+1F600", "\\u{1F600}", "0x1F600", "&#x1F600;" (mehrere mit Leerzeichen/Komma) -> Text; null = ungültig. */
@@ -2438,6 +2440,9 @@ public class EditorActivity extends Activity {
                         format(false);
                         return true;
                     case KeyEvent.KEYCODE_G: gotoLine(); return true;
+                    case KeyEvent.KEYCODE_8: if (!shift) break; command(M_SPECIAL); return true;
+                    case KeyEvent.KEYCODE_E: if (!shift) break; command(M_EMOJI); return true;
+                    case KeyEvent.KEYCODE_U: if (!shift) break; command(M_CHAR_CODE); return true;
                     case KeyEvent.KEYCODE_TAB:
                     case KeyEvent.KEYCODE_PAGE_DOWN:
                     case KeyEvent.KEYCODE_PAGE_UP:
