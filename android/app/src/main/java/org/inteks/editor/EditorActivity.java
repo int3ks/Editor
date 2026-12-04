@@ -422,6 +422,10 @@ public class EditorActivity extends Activity {
             d.edit.setMovementMethod(ArrowKeyMovementMethod.getInstance());
         }
         d.edit.listener = new CodeEdit.Listener() {
+            public void onCodeTap(CodeEdit e, int start, int end) {
+                charCodeDialog(d, start, end);
+            }
+
             public void onCursorChanged(CodeEdit e) {
                 if (d == cur) updateStatus();
             }
@@ -1978,7 +1982,7 @@ public class EditorActivity extends Activity {
     private static final int M_NEW = 1, M_OPEN = 2, M_SAVE = 3, M_SAVE_AS = 4, M_CLOSE = 5, M_EXIT = 6,
             M_UNDO = 10, M_REDO = 11, M_ALL = 12, M_EOL = 13,
             M_FIND = 20, M_NEXT = 21, M_PREV = 22, M_GOTO = 23,
-            M_DARK = 30, M_WRAP = 31, M_NUMBERS = 32, M_FONT = 36, M_SPECIAL = 37, M_EMOJI = 38, M_ALL_FILES = 51,
+            M_DARK = 30, M_WRAP = 31, M_NUMBERS = 32, M_FONT = 36, M_CHAR_CODE = 14, M_SPECIAL = 37, M_EMOJI = 38, M_ALL_FILES = 51,
             M_LOGIN = 40, M_SYNC = 41, M_RENAME = 7, M_UPDATE = 50,
             M_FIND_ALL = 24, M_JSON = 60, M_XML = 61, M_COMPARE = 62;
 
@@ -2031,6 +2035,100 @@ public class EditorActivity extends Activity {
         add(m, g, M_REDO, R.string.ed_redo, "Strg+Y");
         add(m, g, M_ALL, R.string.ed_select_all, "Strg+A");
         m.add(g, M_EOL, 0, getString(R.string.ed_eol, cur != null ? cur.codec.lineEndLabel() : ""));
+        m.add(g, M_CHAR_CODE, 0, R.string.ed_char_code);
+    }
+
+    /** Codes wie "1F600", "U+1F600", "\\u{1F600}", "0x1F600", "&#x1F600;" (mehrere mit Leerzeichen/Komma) -> Text; null = ungültig. */
+    static String parseCodes(String in) {
+        StringBuilder sb = new StringBuilder();
+        for (String p : in.trim().split("[\\s,]+")) {
+            if (p.isEmpty()) continue;
+            String h = p.replaceAll("(?i)^(u\\+|\\\\u\\{|\\\\u|0x|&#x)", "").replaceAll("[};]$", "");
+            try {
+                int cp = Integer.parseInt(h, 16);
+                if (!Character.isValidCodePoint(cp) || (cp >= 0xD800 && cp <= 0xDFFF)) return null;
+                sb.appendCodePoint(cp);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
+    static String toCodes(CharSequence s) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); ) {
+            int cp = Character.codePointAt(s, i);
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(String.format(Locale.ROOT, "%04X", cp));
+            i += Character.charCount(cp);
+        }
+        return sb.toString();
+    }
+
+    /** Zeichen per Code bearbeiten/einfügen; das Ergebnis aktualisiert sich beim Tippen. start == end = einfügen. */
+    private void charCodeDialog(final Doc d, final int start, final int end) {
+        if (d == null || d.readOnly) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        final EditText in = new EditText(this);
+        in.setSingleLine(true);
+        in.setTypeface(android.graphics.Typeface.MONOSPACE);
+        in.setHint("1F600");
+        in.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        if (end > start) in.setText(toCodes(d.edit.getText().subSequence(start, end)));
+        box.addView(in, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        final TextView result = new TextView(this);
+        result.setTextSize(34);
+        result.setGravity(Gravity.CENTER);
+        result.setMinWidth(dp(64));
+        result.setPadding(dp(12), 0, 0, 0);
+        box.addView(result);
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(end > start ? R.string.ed_char_edit : R.string.ed_char_code_title)
+                .setView(box)
+                .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        String r = parseCodes(in.getText().toString());
+                        if (r == null || !docs.contains(d)) return;
+                        int len = d.edit.length(), a = Math.min(start, len), b = Math.min(end, len);
+                        d.edit.getText().replace(a, b, r); // normale Änderung -> Rückgängig geht
+                        d.edit.setSelection(Math.min(d.edit.length(), a + r.length()));
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .create();
+        final Runnable update = new Runnable() {
+            public void run() {
+                String r = parseCodes(in.getText().toString());
+                result.setText(r == null ? "?" : r);
+                android.widget.Button ok = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+                if (ok != null) ok.setEnabled(r != null);
+            }
+        };
+        in.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            public void afterTextChanged(android.text.Editable s) {
+                update.run();
+            }
+        });
+        dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+            public void onShow(DialogInterface di) {
+                update.run();
+                in.requestFocus();
+                in.selectAll();
+            }
+        });
+        if (dlg.getWindow() != null)
+            dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        dlg.show();
     }
 
     private void searchItems(Menu m, int g) {
@@ -2151,6 +2249,12 @@ public class EditorActivity extends Activity {
             case M_WRAP: wrap = !wrap; prefs.edit().putBoolean("wrap", wrap).apply(); applyColors(); break;
             case M_NUMBERS: numbers = !numbers; prefs.edit().putBoolean("numbers", numbers).apply(); applyColors(); break;
             case M_FONT: fontDialog(); break;
+            case M_CHAR_CODE:
+                if (cur != null) {
+                    int a = Math.max(0, Math.min(cur.edit.getSelectionStart(), cur.edit.getSelectionEnd()));
+                    charCodeDialog(cur, a, Math.max(cur.edit.getSelectionStart(), cur.edit.getSelectionEnd()));
+                }
+                break;
             case M_SPECIAL: special = !special; prefs.edit().putBoolean("special", special).apply(); applyColors(); break;
             case M_EMOJI: emojiCodes = !emojiCodes; prefs.edit().putBoolean("emojiCodes", emojiCodes).apply(); applyColors(); break;
             case M_ALL_FILES: askAllFiles(true); break;

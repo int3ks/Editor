@@ -25,6 +25,10 @@ public class CodeEdit extends EditText {
 
     public interface Listener {
         void onCursorChanged(CodeEdit e);
+
+        /** Tipp auf ein U+XXXX-Kästchen (Bereich des Zeichens). */
+        default void onCodeTap(CodeEdit e, int start, int end) {
+        }
     }
 
     Listener listener;
@@ -286,6 +290,40 @@ public class CodeEdit extends EditText {
                 }
             }
         }
+    }
+
+    private float downX, downY;
+
+    @Override
+    public boolean onTouchEvent(android.view.MotionEvent ev) {
+        boolean r = super.onTouchEvent(ev);
+        if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+            downX = ev.getX();
+            downY = ev.getY();
+        } else if (ev.getActionMasked() == android.view.MotionEvent.ACTION_UP && listener != null
+                && (showSpecial || emojiCodes)) {
+            float slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+            if (Math.abs(ev.getX() - downX) < slop && Math.abs(ev.getY() - downY) < slop) {
+                int off = getOffsetForPosition(ev.getX(), ev.getY());
+                Editable t = getText();
+                if (off >= 0 && t != null) {
+                    // Treffer: Kästchen, in dem bzw. direkt vor dem der Tipp liegt
+                    for (CodeSpan sp : t.getSpans(Math.max(0, off - 1), Math.min(t.length(), off + 1), CodeSpan.class)) {
+                        int s = t.getSpanStart(sp), e = t.getSpanEnd(sp);
+                        Layout l = getLayout();
+                        if (l == null) break;
+                        int line = l.getLineForOffset(s);
+                        float x = ev.getX() - getTotalPaddingLeft() + getScrollX();
+                        float x0 = l.getPrimaryHorizontal(s), x1 = e < l.getLineEnd(line) ? l.getPrimaryHorizontal(e) : l.getLineRight(line);
+                        if (x >= Math.min(x0, x1) && x <= Math.max(x0, x1)) {
+                            listener.onCodeTap(this, s, e);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return r;
     }
 
     @Override
