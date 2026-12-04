@@ -4,7 +4,6 @@
     <string name="ed_menu_edit">Bearbeiten</string>
     <string name="ed_menu_search">Suchen</string>
     <string name="ed_menu_view">Ansicht</string>
-    <string name="ed_menu_onedrive">OneDrive</string>
     <string name="ed_find_hint">Suchen…</string>
     <string name="ed_new_name">neu %1$d</string>
     <string name="ed_save_changes">Änderungen speichern?</string>

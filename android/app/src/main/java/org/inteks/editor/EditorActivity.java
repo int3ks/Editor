@@ -52,7 +52,7 @@ import java.util.Locale;
 public class EditorActivity extends Activity {
 
     private static final int REQ_OPEN = 1, REQ_SAVE_AS = 2, REQ_LOGIN = 3;
-    private static final int MENU_FILE = 100, MENU_EDIT = 101, MENU_SEARCH = 102, MENU_VIEW = 103, MENU_ONEDRIVE = 104, MENU_TOOLS = 105;
+    private static final int MENU_FILE = 100, MENU_EDIT = 101, MENU_SEARCH = 102, MENU_VIEW = 103, MENU_TOOLS = 105, MENU_COMBINED = 106;
     private static final int MAX_BYTES = 8 * 1024 * 1024;
 
     static class Edit {
@@ -138,12 +138,7 @@ public class EditorActivity extends Activity {
 
         menuBar = new LinearLayout(this);
         menuBar.setGravity(Gravity.CENTER_VERTICAL);
-        addMenu(R.string.ed_menu_file, MENU_FILE);
-        addMenu(R.string.ed_menu_edit, MENU_EDIT);
-        addMenu(R.string.ed_menu_search, MENU_SEARCH);
-        addMenu(R.string.ed_menu_view, MENU_VIEW);
-        addMenu(R.string.ed_menu_tools, MENU_TOOLS);
-        addMenu(R.string.ed_menu_onedrive, MENU_ONEDRIVE);
+        rebuildMenuBar();
         root.addView(menuBar);
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
@@ -258,9 +253,39 @@ public class EditorActivity extends Activity {
         return t;
     }
 
+    /** Schmales Display (Handy hochkant): weniger Platz in Menü- und Statusleiste. */
+    private boolean narrow() {
+        return getResources().getConfiguration().screenWidthDp < 600;
+    }
+
+    /** Menüleiste je nach Breite: breit Datei|Bearbeiten|Suchen|Ansicht|Tools,
+     *  schmal Datei|Bearbeiten (inkl. Suchen + Tools)|Ansicht. OneDrive steckt immer im Datei-Menü. */
+    private void rebuildMenuBar() {
+        menuBar.removeAllViews();
+        addMenu(R.string.ed_menu_file, MENU_FILE);
+        if (narrow()) {
+            addMenu(R.string.ed_menu_edit, MENU_COMBINED);
+        } else {
+            addMenu(R.string.ed_menu_edit, MENU_EDIT);
+            addMenu(R.string.ed_menu_search, MENU_SEARCH);
+        }
+        addMenu(R.string.ed_menu_view, MENU_VIEW);
+        if (!narrow()) addMenu(R.string.ed_menu_tools, MENU_TOOLS);
+        if (cBarText != 0)
+            for (int i = 0; i < menuBar.getChildCount(); i++) ((TextView) menuBar.getChildAt(i)).setTextColor(cBarText);
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        rebuildMenuBar(); // Drehen/Split-Screen: Activity wird wegen configChanges nicht neu erzeugt
+        updateStatus();
+    }
+
     private void addMenu(int label, final int which) {
         final TextView t = barButton(getString(label), null);
         t.setTextSize(15);
+        t.setSingleLine(true); // nie zeichenweise umbrechen und die Leiste aufblähen
         t.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 showMenu(t, which);
@@ -1565,6 +1590,12 @@ public class EditorActivity extends Activity {
 
     // ---------------------------------------------------------------- Statuszeile
 
+    /** "Windows (CR LF)" -> "CRLF" usw. für die kompakte Statusleiste. */
+    private static String eolShort(String label) {
+        int i = label.indexOf('('), j = label.indexOf(')');
+        return i >= 0 && j > i ? label.substring(i + 1, j).replace(" ", "") : label;
+    }
+
     private void updateStatus() {
         if (cur == null) return;
         CodeEdit e = cur.edit;
@@ -1573,11 +1604,16 @@ public class EditorActivity extends Activity {
         int line = e.lineOf(b);
         int col = b - e.lineStart(line) + 1;
         int selLines = b > a ? line - e.lineOf(a) + 1 : 0;
-        status.setText(String.format(Locale.ROOT,
-                "length : %,d    lines : %,d    Ln : %d    Col : %d    Sel : %d | %d    %s    %s%s",
-                e.length(), e.lineCount(), line + 1, col, b - a, selLines,
-                cur.codec.lineEndLabel(), cur.codec.charsetLabel(),
-                cur.readOnly ? "    " + getString(R.string.ed_readonly) : ""));
+        String ro = cur.readOnly ? "    " + getString(R.string.ed_readonly) : "";
+        if (narrow()) // Handy hochkant: kompakt, ohne length/lines
+            status.setText(String.format(Locale.ROOT, "Ln %d, Col %d · Sel %d|%d · %s · %s%s",
+                    line + 1, col, b - a, selLines, eolShort(cur.codec.lineEndLabel()),
+                    cur.codec.charsetLabel(), ro));
+        else
+            status.setText(String.format(Locale.ROOT,
+                    "length : %,d    lines : %,d    Ln : %d    Col : %d    Sel : %d | %d    %s    %s%s",
+                    e.length(), e.lineCount(), line + 1, col, b - a, selLines,
+                    cur.codec.lineEndLabel(), cur.codec.charsetLabel(), ro));
     }
 
     // ---------------------------------------------------------------- Menüs
@@ -1592,6 +1628,7 @@ public class EditorActivity extends Activity {
     private void showMenu(View anchor, int which) {
         PopupMenu pm = new PopupMenu(this, anchor);
         Menu m = pm.getMenu();
+        if (Build.VERSION.SDK_INT >= 28) m.setGroupDividerEnabled(true); // Trennlinien zwischen Gruppen
         if (which == MENU_FILE) {
             add(m, M_NEW, R.string.ed_new, "Strg+N");
             add(m, M_OPEN, R.string.ed_open, "Strg+O");
@@ -1599,19 +1636,19 @@ public class EditorActivity extends Activity {
             add(m, M_SAVE_AS, R.string.ed_save_as, "Strg+Alt+S");
             if (cur != null && cur.note) add(m, M_RENAME, R.string.ed_rename, "F2");
             add(m, M_CLOSE, R.string.ed_close, "Strg+W");
-            add(m, M_UPDATE, R.string.ed_update_check, null);
-            add(m, M_EXIT, R.string.ed_exit, null);
+            // OneDrive (früher eigenes Menü)
+            if (OneDrive.isLoggedIn(this)) add(m, 1, M_SYNC, R.string.ed_sync_now, null);
+            add(m, 1, M_LOGIN, OneDrive.isLoggedIn(this) ? R.string.ed_logout : R.string.ed_login, null);
+            add(m, 2, M_UPDATE, R.string.ed_update_check, null);
+            add(m, 2, M_EXIT, R.string.ed_exit, null);
         } else if (which == MENU_EDIT) {
-            add(m, M_UNDO, R.string.ed_undo, "Strg+Z");
-            add(m, M_REDO, R.string.ed_redo, "Strg+Y");
-            add(m, M_ALL, R.string.ed_select_all, "Strg+A");
-            m.add(0, M_EOL, 0, getString(R.string.ed_eol, cur != null ? cur.codec.lineEndLabel() : ""));
+            editItems(m, 0);
         } else if (which == MENU_SEARCH) {
-            add(m, M_FIND, R.string.ed_find, "Strg+F");
-            add(m, M_NEXT, R.string.ed_find_next, "F3");
-            add(m, M_PREV, R.string.ed_find_prev, "Shift+F3");
-            add(m, M_FIND_ALL, R.string.ed_find_all, "Strg+Shift+F");
-            add(m, M_GOTO, R.string.ed_goto, "Strg+G");
+            searchItems(m, 0);
+        } else if (which == MENU_COMBINED) { // schmales Display: Bearbeiten + Suchen + Tools
+            editItems(m, 0);
+            searchItems(m, 1);
+            toolsItems(m, 2);
         } else if (which == MENU_VIEW) {
             add(m, M_DARK, dark ? R.string.ed_light : R.string.ed_dark, null);
             m.add(0, M_WRAP, 0, R.string.ed_wrap).setCheckable(true).setChecked(wrap);
@@ -1620,12 +1657,7 @@ public class EditorActivity extends Activity {
             add(m, M_SMALLER, R.string.ed_smaller, "Strg+-");
             add(m, M_RESET, R.string.ed_reset_zoom, "Strg+0");
         } else if (which == MENU_TOOLS) {
-            add(m, M_JSON, R.string.ed_format_json, "Strg+Alt+J");
-            add(m, M_XML, R.string.ed_format_xml, "Strg+Alt+X");
-            add(m, M_COMPARE, R.string.ed_compare, null);
-        } else {
-            if (OneDrive.isLoggedIn(this)) add(m, M_SYNC, R.string.ed_sync_now, null);
-            add(m, M_LOGIN, OneDrive.isLoggedIn(this) ? R.string.ed_logout : R.string.ed_login, null);
+            toolsItems(m, 0);
         }
         pm.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
             public boolean onMenuItemClick(MenuItem item) {
@@ -1636,8 +1668,33 @@ public class EditorActivity extends Activity {
         pm.show();
     }
 
+    private void editItems(Menu m, int g) {
+        add(m, g, M_UNDO, R.string.ed_undo, "Strg+Z");
+        add(m, g, M_REDO, R.string.ed_redo, "Strg+Y");
+        add(m, g, M_ALL, R.string.ed_select_all, "Strg+A");
+        m.add(g, M_EOL, 0, getString(R.string.ed_eol, cur != null ? cur.codec.lineEndLabel() : ""));
+    }
+
+    private void searchItems(Menu m, int g) {
+        add(m, g, M_FIND, R.string.ed_find, "Strg+F");
+        add(m, g, M_NEXT, R.string.ed_find_next, "F3");
+        add(m, g, M_PREV, R.string.ed_find_prev, "Shift+F3");
+        add(m, g, M_FIND_ALL, R.string.ed_find_all, "Strg+Shift+F");
+        add(m, g, M_GOTO, R.string.ed_goto, "Strg+G");
+    }
+
+    private void toolsItems(Menu m, int g) {
+        add(m, g, M_JSON, R.string.ed_format_json, "Strg+Alt+J");
+        add(m, g, M_XML, R.string.ed_format_xml, "Strg+Alt+X");
+        add(m, g, M_COMPARE, R.string.ed_compare, null);
+    }
+
     private void add(Menu m, int id, int label, String shortcut) {
-        m.add(0, id, 0, shortcut == null ? getString(label)
+        add(m, 0, id, label, shortcut);
+    }
+
+    private void add(Menu m, int group, int id, int label, String shortcut) {
+        m.add(group, id, 0, shortcut == null ? getString(label)
                 : getString(label) + "      " + shortcut.replace("Strg", getString(R.string.ed_ctrl)));
     }
 
