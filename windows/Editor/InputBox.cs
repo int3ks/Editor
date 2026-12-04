@@ -132,6 +132,12 @@ namespace InteksEditor
             panel.Children.Add(sizes);
             panel.Children.Add(new Border { Height = 10 });
             panel.Children.Add(preview);
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Tastenkürzel: Strg++ größer · Strg+- kleiner · Strg+0 Standardgröße · Strg+Mausrad",
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0x9A, 0x9A)), FontSize = 12, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 8, 0, 0)
+            });
             panel.Children.Add(new Border { Height = 12 });
             panel.Children.Add(buttons);
             w.Content = panel;

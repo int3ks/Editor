@@ -61,6 +61,9 @@ namespace InteksEditor
         private bool dark = true, wrap, numbers = true, restoring;
         private double fontSize = 14;
         private string fontFamily = "Consolas";
+        private bool special, emojiCodes;
+        private readonly CodeGenerator codeGen = new CodeGenerator();
+        private readonly EolRenderer eolRenderer = new EolRenderer();
 
         public MainWindow()
         {
@@ -101,6 +104,8 @@ namespace InteksEditor
             Closing += (s, e) => { AutosaveNotes(); SaveState(); };
             Activated += (s, e) => { CheckExternalChanges(); ReconcileNotes(); };
             Ed.TextArea.TextView.ScrollOffsetChanged += (s, e) => UpdateJumpHint();
+            Ed.TextArea.TextView.ElementGenerators.Add(codeGen);
+            Ed.TextArea.TextView.BackgroundRenderers.Add(eolRenderer);
             SourceInitialized += (s, e) => DarkTitleBar();
         }
 
@@ -798,6 +803,8 @@ namespace InteksEditor
                           $"Col : {Ed.TextArea.Caret.Column}    Sel : {selLen} | {selLines}";
             StatusEol.Text = cur.Codec.LineEndLabel;
             StatusEnc.Text = cur.Codec.CharsetLabel;
+            string eol = cur.Codec.LineEnd == TextCodec.CRLF ? "CRLF" : cur.Codec.LineEnd == TextCodec.LF ? "LF" : "CR";
+            if (eolRenderer.Label != eol) { eolRenderer.Label = eol; if (special) Ed.TextArea.TextView.InvalidateLayer(ICSharpCode.AvalonEdit.Rendering.KnownLayer.Background); }
         }
 
         private void ApplyColors()
@@ -816,6 +823,18 @@ namespace InteksEditor
             Ed.ShowLineNumbers = numbers;
             Ed.FontSize = fontSize;
             Ed.FontFamily = new FontFamily(fontFamily);
+            // Sonderzeichen: Leerzeichen ·, Tab → (AvalonEdit), Zeilenende + Codes (Special.cs)
+            var dim = new SolidColorBrush(dark ? Color.FromArgb(0xA0, 0x85, 0x85, 0x85) : Color.FromArgb(0xA0, 0x80, 0x80, 0x80));
+            Ed.Options.ShowSpaces = special;
+            Ed.Options.ShowTabs = special;
+            Ed.Options.ShowEndOfLine = false;
+            Ed.TextArea.TextView.NonPrintableCharacterBrush = dim;
+            codeGen.Special = special;
+            codeGen.Emoji = emojiCodes;
+            codeGen.Fore = dim;
+            eolRenderer.Show = special;
+            eolRenderer.Fore = dim;
+            Ed.TextArea.TextView.Redraw();
         }
 
         private void DarkTitleBar() => DarkTitleBar(this);
@@ -869,6 +888,8 @@ namespace InteksEditor
             public bool Numbers { get; set; } = true;
             public double FontSize { get; set; } = 14;
             public string FontFamily { get; set; } = "Consolas";
+            public bool Special { get; set; }
+            public bool EmojiCodes { get; set; }
             public double Left { get; set; } = double.NaN;
             public double Top { get; set; } = double.NaN;
             public double Width { get; set; } = 1100;
@@ -889,7 +910,7 @@ namespace InteksEditor
             if (cur != null && cur.Document == Ed.Document) cur.Caret = Ed.CaretOffset;
             var st = new StateFile
             {
-                Active = docs.IndexOf(cur), Dark = dark, Wrap = wrap, Numbers = numbers, FontSize = fontSize, FontFamily = fontFamily,
+                Active = docs.IndexOf(cur), Dark = dark, Wrap = wrap, Numbers = numbers, FontSize = fontSize, FontFamily = fontFamily, Special = special, EmojiCodes = emojiCodes,
                 Maximized = WindowState == WindowState.Maximized
             };
             var b = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
@@ -922,6 +943,7 @@ namespace InteksEditor
                 var st = JsonSerializer.Deserialize<StateFile>(File.ReadAllText(statePath));
                 dark = st.Dark; wrap = st.Wrap; numbers = st.Numbers; fontSize = st.FontSize;
                 if (!string.IsNullOrWhiteSpace(st.FontFamily)) fontFamily = st.FontFamily;
+                special = st.Special; emojiCodes = st.EmojiCodes;
                 if (!double.IsNaN(st.Left) && !double.IsNaN(st.Top) && st.Width > 200 && st.Height > 150)
                 {
                     WindowStartupLocation = WindowStartupLocation.Manual;
@@ -1030,6 +1052,8 @@ namespace InteksEditor
             MenuDark.Header = dark ? "Helles Schema" : "Dunkles Schema";
             MenuWrap.Header = (wrap ? "✓ " : "    ") + "Zeilenumbruch";
             MenuNumbers.Header = (numbers ? "✓ " : "    ") + "Zeilennummern";
+            MenuSpecial.Header = (special ? "✓ " : "    ") + "Sonderzeichen anzeigen";
+            MenuEmoji.Header = (emojiCodes ? "✓ " : "    ") + "Emoji als Code (U+…)";
         }
 
         private void New_Click(object s, RoutedEventArgs e) => NewNote();
@@ -1159,6 +1183,8 @@ namespace InteksEditor
         private void Dark_Click(object s, RoutedEventArgs e) { dark = !dark; ApplyColors(); ScheduleState(); }
         private void Wrap_Click(object s, RoutedEventArgs e) { wrap = !wrap; ApplyColors(); ScheduleState(); }
         private void Numbers_Click(object s, RoutedEventArgs e) { numbers = !numbers; ApplyColors(); ScheduleState(); }
+        private void Special_Click(object s, RoutedEventArgs e) { special = !special; ApplyColors(); ScheduleState(); }
+        private void Emoji_Click(object s, RoutedEventArgs e) { emojiCodes = !emojiCodes; ApplyColors(); ScheduleState(); }
         private void Font_Click(object s, RoutedEventArgs e)
         {
             var r = FontBox.Show(this, fontFamily, fontSize, dark);

@@ -95,6 +95,8 @@
                 <MenuItem x:Name="MenuDark" Click="Dark_Click" />
                 <MenuItem x:Name="MenuWrap" Click="Wrap_Click" />
                 <MenuItem x:Name="MenuNumbers" Click="Numbers_Click" />
+                <MenuItem x:Name="MenuSpecial" Click="Special_Click" />
+                <MenuItem x:Name="MenuEmoji" Click="Emoji_Click" />
                 <Separator />
                 <MenuItem Header="Schrift …" Click="Font_Click" />
             </MenuItem>
