@@ -40,6 +40,9 @@ namespace InteksEditor
             public double ScrollX, ScrollY;
             public string SyncedText;    // Notiz: Stand der Datei auf der Platte (gegen Schein-Konflikte)
             public DateTime FileTime;    // andere Dateien: Änderungszeit beim Laden/Speichern
+            public long FileSize = -1;   // andere Dateien: Größe beim Laden/Speichern
+            public bool Missing;         // Datei fehlt, schon nachgefragt
+            public bool JumpHint;        // nach externem Neuladen: "ans Ende"-Knopf zeigen
             public Border Tab;
             public TextBlock Title;
             public bool Marked;          // mit Strg+Klick als zweiter Tab zum Vergleichen markiert
@@ -94,7 +97,8 @@ namespace InteksEditor
 
             PreviewKeyDown += Window_PreviewKeyDown;
             Closing += (s, e) => { AutosaveNotes(); SaveState(); };
-            Activated += (s, e) => { ReloadChangedFiles(); ReconcileNotes(); };
+            Activated += (s, e) => { CheckExternalChanges(); ReconcileNotes(); };
+            Ed.TextArea.TextView.ScrollOffsetChanged += (s, e) => UpdateJumpHint();
             SourceInitialized += (s, e) => DarkTitleBar();
         }
 
@@ -266,7 +270,7 @@ namespace InteksEditor
             int pos = index < 0 || index > docs.Count ? docs.Count : index;
             docs.Insert(pos, d);
             TabPanel.Children.Insert(pos, tab);
-            if (!note && path != null) { try { d.FileTime = File.GetLastWriteTimeUtc(path); } catch { } }
+            if (!note && path != null) Stamp(d);
             return d;
         }
 
@@ -290,6 +294,7 @@ namespace InteksEditor
             Ed.Focus();
             RefreshTabs();
             UpdateStatus();
+            UpdateJumpHint();
             d.Tab.BringIntoView();
             Title = (string.IsNullOrEmpty(DisplayName(d)) ? "" : DisplayName(d) + " – ") + "Editor";
             ScheduleState();
@@ -443,7 +448,7 @@ namespace InteksEditor
             try
             {
                 File.WriteAllBytes(d.Path, d.Codec.Encode(d.Document.Text));
-                d.FileTime = File.GetLastWriteTimeUtc(d.Path);
+                Stamp(d);
                 d.Dirty = false;
                 RefreshTabs();
                 ScheduleState();
@@ -471,7 +476,7 @@ namespace InteksEditor
                 if (d.Note) return true; // Notiz bleibt Notiz - nur eine Kopie abgelegt
                 d.Path = dlg.FileName;
                 d.Name = System.IO.Path.GetFileName(dlg.FileName);
-                d.FileTime = File.GetLastWriteTimeUtc(d.Path);
+                Stamp(d);
                 d.Dirty = false;
                 RefreshTabs();
                 ScheduleState();
@@ -484,21 +489,112 @@ namespace InteksEditor
             }
         }
 
-        /// <summary>Andere Dateien: woanders geändert und hier unverändert -> neu laden (beim Zurückkehren ins Fenster).</summary>
-        private void ReloadChangedFiles()
+        /// <summary>Stand der Datei auf der Platte merken (Änderungszeit + Größe).</summary>
+        private static void Stamp(Doc d)
         {
-            foreach (Doc d in docs.Where(x => !x.Note && x.Path != null && !x.Dirty).ToList())
+            try
             {
-                try
-                {
-                    var t = File.GetLastWriteTimeUtc(d.Path);
-                    if (t == d.FileTime) continue;
-                    ReplaceText(d, TextCodec.Decode(File.ReadAllBytes(d.Path)));
-                    d.FileTime = t;
-                }
-                catch { }
+                var fi = new FileInfo(d.Path);
+                d.FileTime = fi.LastWriteTimeUtc;
+                d.FileSize = fi.Length;
+                d.Missing = false;
             }
+            catch { }
+        }
+
+        private bool checkingFiles;
+
+        /// <summary>Andere Dateien (keine Notizen): beim Zurückkehren ins Fenster prüfen, ob sie außerhalb geändert oder
+        /// gelöscht wurden, und immer nachfragen. Pro Stand der Datei wird nur einmal gefragt.</summary>
+        private void CheckExternalChanges()
+        {
+            if (checkingFiles) return; // Activated kommt auch nach jedem eigenen Dialog
+            checkingFiles = true;
+            try
+            {
+                foreach (Doc d in docs.Where(x => !x.Note && x.Path != null).ToList())
+                {
+                    if (!docs.Contains(d)) continue;
+                    FileInfo fi;
+                    try { fi = new FileInfo(d.Path); fi.Refresh(); } catch { continue; }
+                    if (!fi.Exists)
+                    {
+                        if (d.Missing) continue;
+                        d.Missing = true;
+                        Select(d);
+                        int r = InputBox.Choice(this, "Editor",
+                            $"„{d.Name}“ gibt es nicht mehr:\n{d.Path}\n\nTab behalten?", "Behalten", "Tab schließen");
+                        if (r == 1) RemoveDoc(d);
+                        else { d.Dirty = true; RefreshTabs(); ScheduleState(); } // Text bleibt, Speichern legt die Datei neu an
+                        continue;
+                    }
+                    d.Missing = false;
+                    DateTime t; long len;
+                    try { t = fi.LastWriteTimeUtc; len = fi.Length; } catch { continue; }
+                    if (t == d.FileTime && len == d.FileSize) continue;
+                    if (len > MaxBytes) { d.FileTime = t; d.FileSize = len; continue; }
+                    TextCodec disk;
+                    try { disk = TextCodec.Decode(File.ReadAllBytes(d.Path)); }
+                    catch { continue; } // z. B. gerade gesperrt: beim nächsten Mal
+                    DateTime oldTime = d.FileTime; long oldSize = d.FileSize;
+                    d.FileTime = t; d.FileSize = len; // diesen Stand nicht noch einmal fragen
+                    if (disk.Text == d.Document.Text && disk.EncName == d.Codec.EncName && disk.Bom == d.Codec.Bom && disk.LineEnd == d.Codec.LineEnd) continue; // nur "angefasst"
+                    Select(d);
+                    if (!d.Dirty)
+                    {
+                        int r = InputBox.Choice(this, "Editor",
+                            $"„{d.Name}“ wurde außerhalb des Editors geändert.\n\nNeu laden?", "Neu laden", "Nicht laden");
+                        if (r == 0) ReloadExternal(d, disk);
+                        else { d.Dirty = true; RefreshTabs(); ScheduleState(); } // Tab weicht jetzt von der Datei ab
+                    }
+                    else
+                    {
+                        int r = InputBox.Choice(this, "Editor",
+                            $"„{d.Name}“ wurde außerhalb des Editors geändert – hier gibt es ungespeicherte Änderungen.\n\n" +
+                            "Neu laden und die eigenen Änderungen verwerfen?", "Behalten", "Neu laden", "Vergleichen");
+                        if (r == 1) ReloadExternal(d, disk);
+                        else if (r == 2)
+                        {
+                            d.FileTime = oldTime; d.FileSize = oldSize; // nach dem Vergleichen erneut fragen
+                            var w = new CompareWindow(this, DisplayName(d) + " (Editor)", d.Document.Text,
+                                DisplayName(d) + " (Datei)", disk.Text, dark, fontSize);
+                            w.SourceInitialized += (s, e) => DarkTitleBar(w);
+                            w.Show();
+                            break; // Vergleichsfenster hat jetzt den Fokus; Rest beim nächsten Zurückkehren
+                        }
+                    }
+                }
+            }
+            finally { checkingFiles = false; }
             RefreshTabs();
+        }
+
+        private void ReloadExternal(Doc d, TextCodec disk)
+        {
+            ReplaceText(d, disk);
+            d.JumpHint = true;
+            RefreshTabs();
+            ScheduleState();
+            // Höhe des Dokuments steht erst nach dem Layout fest
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(UpdateJumpHint));
+        }
+
+        private bool AtEnd() => Ed.VerticalOffset + Ed.ViewportHeight >= Ed.ExtentHeight - 1;
+
+        private void UpdateJumpHint()
+        {
+            if (cur != null && cur.JumpHint && cur.Document == Ed.Document && AtEnd()) cur.JumpHint = false; // Ende erreicht
+            JumpEnd.Visibility = cur != null && cur.JumpHint ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void JumpEnd_Click(object s, MouseButtonEventArgs e)
+        {
+            if (cur == null) return;
+            cur.JumpHint = false;
+            Ed.CaretOffset = Ed.Document.TextLength;
+            Ed.ScrollToLine(Ed.Document.LineCount);
+            Ed.Focus();
+            UpdateJumpHint();
         }
 
         private void Rename(Doc d)
@@ -755,6 +851,8 @@ namespace InteksEditor
             public bool Bom { get; set; }
             public string LineEnd { get; set; }
             public int Caret { get; set; }
+            public long FileTicks { get; set; }  // Stand der Datei (ungespeicherte Tabs: externe Änderung im Zu-Zustand erkennen)
+            public long FileSize { get; set; } = -1;
         }
 
         private class StateFile
@@ -796,7 +894,8 @@ namespace InteksEditor
                 {
                     Name = d.Name, Path = d.Note ? null : d.Path, Note = d.Note, Dirty = d.Dirty,
                     Text = d.Dirty || (d.Note && d.SyncedText == null) || d.Path == null ? d.Document.Text : null,
-                    Enc = d.Codec.EncName, Bom = d.Codec.Bom, LineEnd = d.Codec.LineEnd, Caret = d.Caret
+                    Enc = d.Codec.EncName, Bom = d.Codec.Bom, LineEnd = d.Codec.LineEnd, Caret = d.Caret,
+                    FileTicks = d.FileTime.Ticks, FileSize = d.FileSize
                 });
             }
             try
@@ -834,6 +933,11 @@ namespace InteksEditor
                     };
                     var d = AddDoc(s.Name, s.Note ? (disk != null ? path : null) : s.Path, s.Note, c);
                     d.Dirty = s.Dirty;
+                    if (!s.Note && s.Dirty && s.FileTicks > 0) // geänderter Tab: gemerkten Stand nehmen, damit Activated nachfragt
+                    {
+                        d.FileTime = new DateTime(s.FileTicks, DateTimeKind.Utc);
+                        d.FileSize = s.FileSize;
+                    }
                     d.SyncedText = s.Note ? disk?.Text : null;
                     d.Caret = Math.Min(s.Caret, c.Text.Length);
                 }

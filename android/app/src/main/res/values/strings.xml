@@ -73,4 +73,15 @@
     <string name="ed_compare_count">%1$d changed lines</string>
     <string name="ed_compare_too_many">Too many differences for a useful comparison.</string>
     <string name="ed_compare_only">Only differences</string>
+    <string name="ed_ext_missing">“%1$s” no longer exists.\n\nKeep the tab?</string>
+    <string name="ed_ext_changed">“%1$s” was changed outside the editor.\n\nReload?</string>
+    <string name="ed_ext_changed_dirty">“%1$s” was changed outside the editor – there are unsaved changes here.\n\nReload and discard your changes?</string>
+    <string name="ed_keep">Keep</string>
+    <string name="ed_reload">Reload</string>
+    <string name="ed_dont_reload">Don\'t reload</string>
+    <string name="ed_close_tab">Close tab</string>
+    <string name="ed_compare_short">Compare</string>
+    <string name="ed_jump_end">Jump to end</string>
+    <string name="ed_side_editor">%1$s (editor)</string>
+    <string name="ed_side_file">%1$s (file)</string>
 </resources>

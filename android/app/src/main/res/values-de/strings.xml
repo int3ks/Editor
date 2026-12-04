@@ -73,4 +73,15 @@
     <string name="ed_compare_count">%1$d geänderte Zeilen</string>
     <string name="ed_compare_too_many">Zu viele Unterschiede für einen sinnvollen Vergleich.</string>
     <string name="ed_compare_only">Nur Unterschiede</string>
+    <string name="ed_ext_missing">„%1$s“ gibt es nicht mehr.\n\nTab behalten?</string>
+    <string name="ed_ext_changed">„%1$s“ wurde außerhalb des Editors geändert.\n\nNeu laden?</string>
+    <string name="ed_ext_changed_dirty">„%1$s“ wurde außerhalb des Editors geändert – hier gibt es ungespeicherte Änderungen.\n\nNeu laden und die eigenen Änderungen verwerfen?</string>
+    <string name="ed_keep">Behalten</string>
+    <string name="ed_reload">Neu laden</string>
+    <string name="ed_dont_reload">Nicht laden</string>
+    <string name="ed_close_tab">Tab schließen</string>
+    <string name="ed_compare_short">Vergleichen</string>
+    <string name="ed_jump_end">Ans Ende springen</string>
+    <string name="ed_side_editor">%1$s (Editor)</string>
+    <string name="ed_side_file">%1$s (Datei)</string>
 </resources>

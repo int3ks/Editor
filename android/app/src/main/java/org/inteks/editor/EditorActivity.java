@@ -76,6 +76,11 @@ public class EditorActivity extends Activity {
         LinearLayout tab;
         TextView tabTitle;
         boolean marked; // mit Strg+Klick als zweiter Tab zum Vergleichen markiert
+        // andere Dateien: Stand auf dem Gerät beim Laden/Speichern (CRC32 + Länge der Bytes; -1 = unbekannt)
+        long diskCrc = -1;
+        int diskLen = -1;
+        boolean missing;  // Datei fehlt, schon nachgefragt
+        boolean jumpHint; // nach externem Neuladen: "ans Ende"-Knopf zeigen
         final ArrayList<Edit> undo = new ArrayList<>(), redo = new ArrayList<>();
     }
 
@@ -84,6 +89,7 @@ public class EditorActivity extends Activity {
     private Doc cur;
     private Doc saveAsDoc;
     private LinearLayout menuBar, tabBar, findBar;
+    private TextView jumpEnd;
     private FrameLayout editors;
     private TextView status;
     private EditText findField;
@@ -122,6 +128,7 @@ public class EditorActivity extends Activity {
     protected void onResume() {
         super.onResume();
         syncHandler.post(syncTick); // sofort abgleichen, dann alle 5 s
+        checkExternal(); // andere Dateien: außerhalb geändert/gelöscht? -> nachfragen
     }
 
     @Override
@@ -204,6 +211,32 @@ public class EditorActivity extends Activity {
 
         editors = new FrameLayout(this);
         root.addView(editors, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        // nach dem Neuladen einer extern geänderten Datei: unauffälliger Knopf "ans Ende" (wie in der Claude-App)
+        jumpEnd = new TextView(this);
+        jumpEnd.setText("↓");
+        jumpEnd.setTextSize(18);
+        jumpEnd.setTextColor(0xFFFFFFFF);
+        jumpEnd.setGravity(Gravity.CENTER);
+        jumpEnd.setContentDescription(getString(R.string.ed_jump_end));
+        android.graphics.drawable.GradientDrawable jb = new android.graphics.drawable.GradientDrawable();
+        jb.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        jb.setColor(0xCC3F3F46);
+        jumpEnd.setBackground(jb);
+        jumpEnd.setElevation(dp(4)); // über den später hinzugefügten Editoren
+        jumpEnd.setVisibility(View.GONE);
+        jumpEnd.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (cur == null) return;
+                cur.jumpHint = false;
+                cur.edit.setSelection(cur.edit.length()); // Cursor ans Ende, EditText scrollt mit
+                cur.edit.requestFocus();
+                updateJumpHint();
+            }
+        });
+        FrameLayout.LayoutParams jl = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM | Gravity.END);
+        jl.setMargins(0, 0, dp(16), dp(16));
+        editors.addView(jumpEnd, jl);
 
         // Alle suchen: Trefferliste unten, Antippen springt zur Stelle
         results = new LinearLayout(this);
@@ -370,6 +403,11 @@ public class EditorActivity extends Activity {
             }
         });
         d.edit.setVisibility(View.GONE);
+        d.edit.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+            public void onScrollChange(View v, int x, int y, int ox, int oy) {
+                if (d == cur && d.jumpHint) updateJumpHint();
+            }
+        });
         editors.addView(d.edit, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -455,6 +493,7 @@ public class EditorActivity extends Activity {
         d.edit.requestFocus();
         refreshTabs();
         updateStatus();
+        updateJumpHint();
         final View tab = d.tab;
         tab.post(new Runnable() {
             public void run() {
@@ -647,6 +686,10 @@ public class EditorActivity extends Activity {
                 if (d.itemId != null) o.put("itemId", d.itemId);
                 if (d.eTag != null) o.put("eTag", d.eTag);
                 if (d.syncedText != null) o.put("syncedText", d.syncedText);
+                if (d.diskLen >= 0) {
+                    o.put("diskCrc", d.diskCrc);
+                    o.put("diskLen", d.diskLen);
+                }
                 arr.put(o);
             }
             JSONObject root = new JSONObject();
@@ -707,7 +750,9 @@ public class EditorActivity extends Activity {
                 d.syncedText = o.optString("syncedText", null);
                 int sel = Math.min(o.optInt("sel", 0), d.edit.length());
                 d.edit.setSelection(Math.max(0, sel));
-                if (uri != null && !d.dirty) reloadIfChanged(d); // unveränderte Datei: frischen Stand holen
+                d.diskCrc = o.optLong("diskCrc", -1);
+                d.diskLen = o.optInt("diskLen", -1);
+                // Abgleich mit der Datei macht checkExternal() in onResume (fragt nach)
             }
             org.json.JSONArray pd = root.optJSONArray("pendingDeletes");
             for (int i = 0; pd != null && i < pd.length(); i++) pendingDeletes.add(pd.getString(i));
@@ -721,35 +766,195 @@ public class EditorActivity extends Activity {
         refreshTabs();
     }
 
-    /** Gespeicherte Datei neu einlesen (falls sie anderswo geändert wurde); klappt das nicht, bleibt der Zwischenstand. */
-    private void reloadIfChanged(final Doc d) {
+    // ---------------------------------------------------------------- Außerhalb geänderte Dateien
+
+    private static long crc(byte[] b) {
+        java.util.zip.CRC32 c = new java.util.zip.CRC32();
+        c.update(b, 0, b.length);
+        return c.getValue();
+    }
+
+    private static class ExtChange {
+        Doc d;
+        boolean missing;
+        TextCodec disk;  // null = unverändert
+        long crc, oldCrc;
+        int len, oldLen;
+    }
+
+    private boolean extChecking;
+    private final java.util.ArrayDeque<ExtChange> extQueue = new java.util.ArrayDeque<>();
+
+    /** Andere Dateien (keine Notizen): beim Zurückkehren in die App prüfen, ob sie außerhalb geändert oder gelöscht
+     *  wurden, und immer nachfragen. Verglichen wird der Inhalt (CRC32 + Länge), weil Änderungszeit und Größe nicht
+     *  jeder Speicher-Anbieter zuverlässig liefert. Pro Stand der Datei wird nur einmal gefragt. */
+    private void checkExternal() {
+        if (extChecking || !extQueue.isEmpty()) return; // Prüfung läuft noch oder Dialoge sind offen
+        final List<ExtChange> list = new ArrayList<>();
+        for (Doc d : docs) {
+            if (d.note || d.uri == null) continue;
+            ExtChange x = new ExtChange();
+            x.d = d;
+            x.oldCrc = d.diskCrc;
+            x.oldLen = d.diskLen;
+            list.add(x);
+        }
+        if (list.isEmpty()) return;
+        extChecking = true;
         new Thread(new Runnable() {
             public void run() {
-                final TextCodec c;
-                try (InputStream in = getContentResolver().openInputStream(d.uri)) {
-                    byte[] b = OneDrive.readAll(in);
-                    if (b.length == 0 || b.length > MAX_BYTES) return;
-                    c = TextCodec.decode(b);
-                } catch (Exception e) {
-                    return; // z.B. Leserecht nach Neustart weg - Zwischenstand behalten
+                final List<ExtChange> found = new ArrayList<>();
+                for (ExtChange x : list) {
+                    try (InputStream in = getContentResolver().openInputStream(x.d.uri)) {
+                        if (in == null) continue;
+                        byte[] b = OneDrive.readAll(in);
+                        if (b.length > MAX_BYTES) continue;
+                        x.crc = crc(b);
+                        x.len = b.length;
+                        if (x.crc != x.oldCrc || x.len != x.oldLen) x.disk = TextCodec.decode(b);
+                        found.add(x);
+                    } catch (java.io.FileNotFoundException e) {
+                        x.missing = true; // gelöscht oder verschoben
+                        found.add(x);
+                    } catch (Exception e) {
+                        // z. B. Leserecht nach Neustart weg (SecurityException): nicht als "gelöscht" werten
+                    }
                 }
                 runOnUiThread(new Runnable() {
                     public void run() {
-                        if (!docs.contains(d) || d.dirty || c.text.equals(d.edit.getText().toString())) return;
-                        d.codec = c;
-                        d.muting = true;
-                        int sel = Math.min(d.edit.getSelectionEnd(), c.text.length());
-                        d.edit.setText(c.text);
-                        d.edit.setSelection(Math.max(0, sel));
-                        d.muting = false;
-                        d.undo.clear();
-                        d.redo.clear();
-                        if (d == cur) updateStatus();
-                        scheduleSave();
+                        extChecking = false;
+                        for (ExtChange x : found) {
+                            Doc d = x.d;
+                            if (!docs.contains(d) || d.diskCrc != x.oldCrc || d.diskLen != x.oldLen) continue; // inzwischen gespeichert
+                            if (x.missing) {
+                                if (!d.missing) {
+                                    d.missing = true;
+                                    extQueue.add(x);
+                                }
+                                continue;
+                            }
+                            d.missing = false;
+                            if (x.disk == null) continue; // unverändert
+                            if (x.oldLen < 0 && (d.dirty || x.disk.text.equals(d.edit.getText().toString()))) {
+                                d.diskCrc = x.crc; // Stand war unbekannt (ältere Version) - nur merken
+                                d.diskLen = x.len;
+                                continue;
+                            }
+                            extQueue.add(x);
+                        }
+                        showNextExt();
                     }
                 });
             }
         }).start();
+    }
+
+    private void showNextExt() {
+        final ExtChange x = extQueue.poll();
+        if (x == null) return;
+        final Doc d = x.d;
+        if (!docs.contains(d)) {
+            showNextExt();
+            return;
+        }
+        select(d);
+        final boolean[] stop = {false};
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(d.name).setCancelable(false);
+        if (x.missing) {
+            b.setMessage(getString(R.string.ed_ext_missing, d.name))
+                    .setPositiveButton(R.string.ed_keep, new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface di, int w) {
+                            if (!d.readOnly) markDirty(d, true); // Text bleibt, Speichern legt die Datei neu an
+                        }
+                    })
+                    .setNegativeButton(R.string.ed_close_tab, new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface di, int w) {
+                            removeDoc(d);
+                        }
+                    });
+        } else {
+            d.diskCrc = x.crc; // diesen Stand nicht noch einmal fragen
+            d.diskLen = x.len;
+            scheduleSave();
+            if (!d.dirty) {
+                b.setMessage(getString(R.string.ed_ext_changed, d.name))
+                        .setPositiveButton(R.string.ed_reload, new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface di, int w) {
+                                reloadExternal(d, x.disk);
+                            }
+                        })
+                        .setNegativeButton(R.string.ed_dont_reload, new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface di, int w) {
+                                if (!d.readOnly) markDirty(d, true); // Tab weicht jetzt von der Datei ab
+                            }
+                        });
+            } else {
+                b.setMessage(getString(R.string.ed_ext_changed_dirty, d.name))
+                        .setPositiveButton(R.string.ed_keep, null)
+                        .setNegativeButton(R.string.ed_reload, new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface di, int w) {
+                                reloadExternal(d, x.disk);
+                            }
+                        })
+                        .setNeutralButton(R.string.ed_compare_short, new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface di, int w) {
+                                d.diskCrc = x.oldCrc; // nach dem Vergleichen (zurück in der App) erneut fragen
+                                d.diskLen = x.oldLen;
+                                stop[0] = true;
+                                extQueue.clear(); // Rest beim Zurückkehren
+                                CompareActivity.leftName = getString(R.string.ed_side_editor, title(d));
+                                CompareActivity.leftText = d.edit.getText().toString();
+                                CompareActivity.rightName = getString(R.string.ed_side_file, title(d));
+                                CompareActivity.rightText = x.disk.text;
+                                CompareActivity.dark = dark;
+                                CompareActivity.fontSp = fontSp;
+                                startActivity(new Intent(EditorActivity.this, CompareActivity.class));
+                            }
+                        });
+            }
+        }
+        b.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            public void onDismiss(DialogInterface di) {
+                if (!stop[0]) showNextExt();
+            }
+        });
+        b.show();
+    }
+
+    private void reloadExternal(final Doc d, TextCodec c) {
+        if (!docs.contains(d)) return;
+        d.codec = c;
+        d.muting = true;
+        int sel = Math.min(d.edit.getSelectionEnd(), c.text.length());
+        d.edit.setText(c.text);
+        d.edit.setSelection(Math.max(0, sel));
+        d.muting = false;
+        d.undo.clear();
+        d.redo.clear();
+        markDirty(d, false);
+        d.jumpHint = true;
+        if (d == cur) updateStatus();
+        updateJumpHint(false);
+        // erst nach dem Layout weiß der Editor, ob er schon am Ende steht
+        final View v = d.edit;
+        v.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            public void onGlobalLayout() {
+                v.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                updateJumpHint();
+            }
+        });
+        scheduleSave();
+    }
+
+    private void updateJumpHint() {
+        updateJumpHint(true);
+    }
+
+    private void updateJumpHint(boolean clearAtEnd) {
+        if (jumpEnd == null) return;
+        if (clearAtEnd && cur != null && cur.jumpHint && cur.edit.getLayout() != null && !cur.edit.canScrollVertically(1))
+            cur.jumpHint = false; // Ende erreicht (oder Text passt ganz auf den Bildschirm)
+        jumpEnd.setVisibility(cur != null && cur.jumpHint ? View.VISIBLE : View.GONE);
     }
 
     // ---------------------------------------------------------------- Rückgängig / Wiederholen
@@ -822,15 +1027,23 @@ public class EditorActivity extends Activity {
             public void run() {
                 String err = null;
                 TextCodec codec = null;
+                long crc0 = -1;
+                int len0 = -1;
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
                     byte[] b = OneDrive.readAll(in);
                     if (b.length > MAX_BYTES) err = getString(R.string.ed_too_large);
-                    else codec = TextCodec.decode(b);
+                    else {
+                        codec = TextCodec.decode(b);
+                        crc0 = crc(b);
+                        len0 = b.length;
+                    }
                 } catch (Exception e) {
                     err = e.getMessage();
                 }
                 final String error = err;
                 final TextCodec c = codec;
+                final long crc = crc0;
+                final int len = len0;
                 final String name = displayName(uri);
                 runOnUiThread(new Runnable() {
                     public void run() {
@@ -840,7 +1053,10 @@ public class EditorActivity extends Activity {
                             return;
                         }
                         dropUntouchedNew();
-                        select(addDoc(name, c, uri, false, false, -1));
+                        Doc d = addDoc(name, c, uri, false, false, -1);
+                        d.diskCrc = crc;
+                        d.diskLen = len;
+                        select(d);
                     }
                 });
             }
@@ -892,6 +1108,9 @@ public class EditorActivity extends Activity {
                 runOnUiThread(new Runnable() {
                     public void run() {
                         if (error == null) {
+                            d.diskCrc = crc(data); // eigener Stand -> beim Zurückkehren keine Rückfrage
+                            d.diskLen = data.length;
+                            d.missing = false;
                             markDirty(d, false);
                         } else {
                             Toast.makeText(EditorActivity.this, getString(R.string.ed_save_failed, error),

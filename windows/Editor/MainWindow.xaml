@@ -136,7 +136,15 @@
             </DockPanel>
         </Border>
 
-        <ae:TextEditor x:Name="Ed" FontFamily="Consolas" FontSize="14" ShowLineNumbers="True"
-                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Padding="4,2,0,0" />
+        <Grid>
+            <ae:TextEditor x:Name="Ed" FontFamily="Consolas" FontSize="14" ShowLineNumbers="True"
+                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Padding="4,2,0,0" />
+            <!-- Nach dem Neuladen einer extern geänderten Datei: unauffälliger Knopf "ans Ende" -->
+            <Border x:Name="JumpEnd" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    Margin="0,0,28,22" Width="34" Height="34" CornerRadius="17" Background="#CC3F3F46"
+                    Cursor="Hand" ToolTip="Ans Ende springen" MouseLeftButtonUp="JumpEnd_Click">
+                <TextBlock Text="↓" Foreground="White" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+        </Grid>
     </DockPanel>
 </Window>
