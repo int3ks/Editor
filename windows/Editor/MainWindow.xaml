@@ -83,6 +83,7 @@
                 <MenuItem Header="Wiederholen" InputGestureText="Strg+Y" Click="Redo_Click" />
                 <MenuItem Header="Alles markieren" InputGestureText="Strg+A" Click="SelectAll_Click" />
                 <MenuItem x:Name="MenuEol" Header="Zeilenende umstellen" Click="Eol_Click" />
+                <MenuItem Header="Zeichen per Code einfügen …" Click="CharCode_Click" />
             </MenuItem>
             <MenuItem Header="_Suchen">
                 <MenuItem Header="Suchen…" InputGestureText="Strg+F" Click="Find_Click" />

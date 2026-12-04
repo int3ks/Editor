@@ -105,6 +105,7 @@ namespace InteksEditor
             Activated += (s, e) => { CheckExternalChanges(); ReconcileNotes(); };
             Ed.TextArea.TextView.ScrollOffsetChanged += (s, e) => UpdateJumpHint();
             Ed.TextArea.TextView.ElementGenerators.Add(codeGen);
+            codeGen.CodeClicked = (off, len) => CharCode(off, len);
             Ed.TextArea.TextView.BackgroundRenderers.Add(eolRenderer);
             SourceInitialized += (s, e) => DarkTitleBar();
         }
@@ -1183,6 +1184,20 @@ namespace InteksEditor
         private void Dark_Click(object s, RoutedEventArgs e) { dark = !dark; ApplyColors(); ScheduleState(); }
         private void Wrap_Click(object s, RoutedEventArgs e) { wrap = !wrap; ApplyColors(); ScheduleState(); }
         private void Numbers_Click(object s, RoutedEventArgs e) { numbers = !numbers; ApplyColors(); ScheduleState(); }
+        private void CharCode_Click(object s, RoutedEventArgs e) => CharCode(Ed.SelectionStart, Ed.SelectionLength);
+
+        /// <summary>Zeichen per Code bearbeiten (len &gt; 0) oder einfügen; Ergebnis live, Rückgängig geht.</summary>
+        private void CharCode(int offset, int len)
+        {
+            if (cur == null || offset < 0 || offset + len > Ed.Document.TextLength) return;
+            string r = CharCodeBox.Show(this, len > 0 ? "Zeichen bearbeiten" : "Zeichen per Code",
+                len > 0 ? Ed.Document.GetText(offset, len) : null);
+            if (r == null) return;
+            Ed.Document.Replace(offset, len, r);
+            Ed.CaretOffset = offset + r.Length;
+            Ed.Focus();
+        }
+
         private void Special_Click(object s, RoutedEventArgs e) { special = !special; ApplyColors(); ScheduleState(); }
         private void Emoji_Click(object s, RoutedEventArgs e) { emojiCodes = !emojiCodes; ApplyColors(); ScheduleState(); }
         private void Font_Click(object s, RoutedEventArgs e)
