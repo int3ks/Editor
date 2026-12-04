@@ -31,9 +31,6 @@
     <string name="ed_dark">Dunkles Schema</string>
     <string name="ed_wrap">Zeilenumbruch</string>
     <string name="ed_numbers">Zeilennummern</string>
-    <string name="ed_bigger">Größer</string>
-    <string name="ed_smaller">Kleiner</string>
-    <string name="ed_reset_zoom">Standardgröße</string>
     <string name="ed_logout">Bei OneDrive abmelden</string>
     <string name="ed_login">Bei OneDrive anmelden</string>
     <string name="ed_logged_out">Bei OneDrive abgemeldet</string>
@@ -86,4 +83,8 @@
     <string name="ed_side_file">%1$s (Datei)</string>
     <string name="ed_ansi_lossy">Nicht alle Zeichen gibt es in ANSI (Windows-1252) – sie werden beim Speichern zu „?“.\n\nTrotzdem umstellen?</string>
     <string name="ed_convert">Umstellen</string>
+    <string name="ed_font">Schrift …</string>
+    <string name="ed_font_title">Schrift</string>
+    <string name="ed_font_size">Größe: %1$d</string>
+    <string name="ed_font_default">Standard</string>
 </resources>

@@ -92,6 +92,7 @@ public class EditorActivity extends Activity {
     private Doc saveAsDoc;
     private LinearLayout menuBar, tabBar, findBar;
     private TextView jumpEnd, statusEol, statusEnc;
+    private String fontFamily = "monospace";
     private LinearLayout statusBar;
     private FrameLayout editors;
     private TextView status;
@@ -120,6 +121,7 @@ public class EditorActivity extends Activity {
         wrap = prefs.getBoolean("wrap", false);
         numbers = prefs.getBoolean("numbers", true);
         fontSp = prefs.getFloat("font", 14f);
+        fontFamily = prefs.getString("fontFamily", "monospace");
         buildUi();
         restoreState(); // letzte Tabs (auch ungespeicherte Notizen)
         handleIntent(getIntent());
@@ -389,6 +391,7 @@ public class EditorActivity extends Activity {
         e.setTextColor(cText);
         e.setHighlightColor(cSel);
         e.setGutterColors(cGutter, cGutterText);
+        e.setTypeface(android.graphics.Typeface.create(fontFamily, android.graphics.Typeface.NORMAL));
         e.setFontSp(fontSp);
         e.setLineNumbers(numbers);
         e.setHorizontallyScrolling(!wrap);
@@ -1873,7 +1876,7 @@ public class EditorActivity extends Activity {
     private static final int M_NEW = 1, M_OPEN = 2, M_SAVE = 3, M_SAVE_AS = 4, M_CLOSE = 5, M_EXIT = 6,
             M_UNDO = 10, M_REDO = 11, M_ALL = 12, M_EOL = 13,
             M_FIND = 20, M_NEXT = 21, M_PREV = 22, M_GOTO = 23,
-            M_DARK = 30, M_WRAP = 31, M_NUMBERS = 32, M_BIGGER = 33, M_SMALLER = 34, M_RESET = 35,
+            M_DARK = 30, M_WRAP = 31, M_NUMBERS = 32, M_FONT = 36,
             M_LOGIN = 40, M_SYNC = 41, M_RENAME = 7, M_UPDATE = 50,
             M_FIND_ALL = 24, M_JSON = 60, M_XML = 61, M_COMPARE = 62;
 
@@ -1905,9 +1908,7 @@ public class EditorActivity extends Activity {
             add(m, M_DARK, dark ? R.string.ed_light : R.string.ed_dark, null);
             m.add(0, M_WRAP, 0, R.string.ed_wrap).setCheckable(true).setChecked(wrap);
             m.add(0, M_NUMBERS, 0, R.string.ed_numbers).setCheckable(true).setChecked(numbers);
-            add(m, M_BIGGER, R.string.ed_bigger, "Strg++");
-            add(m, M_SMALLER, R.string.ed_smaller, "Strg+-");
-            add(m, M_RESET, R.string.ed_reset_zoom, "Strg+0");
+            m.add(1, M_FONT, 0, R.string.ed_font);
         } else if (which == MENU_TOOLS) {
             toolsItems(m, 0);
         }
@@ -2044,9 +2045,7 @@ public class EditorActivity extends Activity {
             case M_DARK: dark = !dark; prefs.edit().putBoolean("dark", dark).apply(); applyColors(); break;
             case M_WRAP: wrap = !wrap; prefs.edit().putBoolean("wrap", wrap).apply(); applyColors(); break;
             case M_NUMBERS: numbers = !numbers; prefs.edit().putBoolean("numbers", numbers).apply(); applyColors(); break;
-            case M_BIGGER: zoom(1); break;
-            case M_SMALLER: zoom(-1); break;
-            case M_RESET: zoom(0); break;
+            case M_FONT: fontDialog(); break;
             case M_SYNC: requestSync(); break;
             case M_RENAME: if (cur != null && cur.note) renameNote(cur); break;
             case M_UPDATE: Updater.checkNow(this, true); break;
@@ -2061,10 +2060,107 @@ public class EditorActivity extends Activity {
         }
     }
 
+    private static final String[] FONTS = {"monospace", "serif-monospace", "sans-serif", "sans-serif-condensed", "serif"};
+    private static final String[] FONT_LABELS = {"Monospace", "Monospace Serif", "Sans Serif", "Sans Serif Condensed", "Serif"};
+
+    /** Schriftart + Größe mit Vorschau; Strg++ / Strg+- / Strg+0 bleiben zusätzlich. */
+    private void fontDialog() {
+        final int[] pick = {Math.max(0, java.util.Arrays.asList(FONTS).indexOf(fontFamily))};
+        final int[] size = {Math.round(fontSp)};
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        final android.widget.RadioGroup group = new android.widget.RadioGroup(this);
+        final TextView preview = new TextView(this);
+        for (int i = 0; i < FONTS.length; i++) {
+            android.widget.RadioButton rb = new android.widget.RadioButton(this);
+            rb.setId(1000 + i);
+            rb.setText(FONT_LABELS[i]);
+            rb.setTypeface(android.graphics.Typeface.create(FONTS[i], android.graphics.Typeface.NORMAL));
+            group.addView(rb);
+        }
+        group.check(1000 + pick[0]);
+        box.addView(group);
+        final TextView sizeLabel = new TextView(this);
+        sizeLabel.setPadding(0, dp(12), 0, 0);
+        box.addView(sizeLabel);
+        final android.widget.SeekBar bar = new android.widget.SeekBar(this);
+        bar.setMax(40 - 8);
+        bar.setProgress(Math.max(0, Math.min(32, size[0] - 8)));
+        box.addView(bar);
+        preview.setText("AaBbCc 0123 {}[]() äöü ß €\nif (x == 1) return \"Hallo\";");
+        preview.setBackgroundColor(cBg);
+        preview.setTextColor(cText);
+        preview.setPadding(dp(8), dp(8), dp(8), dp(8));
+        preview.setHorizontallyScrolling(true);
+        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pl.topMargin = dp(8);
+        box.addView(preview, pl);
+        final Runnable update = new Runnable() {
+            public void run() {
+                sizeLabel.setText(getString(R.string.ed_font_size, size[0]));
+                preview.setTypeface(android.graphics.Typeface.create(FONTS[pick[0]], android.graphics.Typeface.NORMAL));
+                preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, size[0]);
+            }
+        };
+        group.setOnCheckedChangeListener(new android.widget.RadioGroup.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.RadioGroup g, int id) {
+                pick[0] = id - 1000;
+                update.run();
+            }
+        });
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(android.widget.SeekBar s, int p, boolean user) {
+                size[0] = p + 8;
+                update.run();
+            }
+
+            public void onStartTrackingTouch(android.widget.SeekBar s) {
+            }
+
+            public void onStopTrackingTouch(android.widget.SeekBar s) {
+            }
+        });
+        update.run();
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(box);
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(R.string.ed_font_title)
+                .setView(sv)
+                .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        fontFamily = FONTS[pick[0]];
+                        prefs.edit().putString("fontFamily", fontFamily).apply();
+                        fontSp = size[0];
+                        zoom(Integer.MIN_VALUE); // übernehmen + speichern
+                    }
+                })
+                .setNeutralButton(R.string.ed_font_default, null)
+                .setNegativeButton(android.R.string.cancel, null)
+                .create();
+        dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+            public void onShow(DialogInterface di) {
+                // "Standard" setzt nur die Auswahl zurück, Dialog bleibt offen
+                dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        group.check(1000);
+                        bar.setProgress(14 - 8);
+                    }
+                });
+            }
+        });
+        dlg.show();
+    }
+
     private void zoom(int step) {
-        fontSp = step == 0 ? 14f : Math.max(8f, Math.min(40f, fontSp + step));
+        if (step != Integer.MIN_VALUE) fontSp = step == 0 ? 14f : Math.max(8f, Math.min(40f, fontSp + step));
         prefs.edit().putFloat("font", fontSp).apply();
-        for (Doc d : docs) d.edit.setFontSp(fontSp);
+        android.graphics.Typeface tf = android.graphics.Typeface.create(fontFamily, android.graphics.Typeface.NORMAL);
+        for (Doc d : docs) {
+            d.edit.setTypeface(tf);
+            d.edit.setFontSp(fontSp);
+        }
     }
 
     // ---------------------------------------------------------------- Tastenkürzel wie unter Windows
@@ -2092,6 +2188,13 @@ public class EditorActivity extends Activity {
             int k = e.getKeyCode();
             boolean shift = e.isShiftPressed();
             if (e.isCtrlPressed()) {
+                // Strg++: auf deutscher Tastatur liegt "+" nicht auf KEYCODE_PLUS -> nach Zeichen prüfen
+                int ch = e.getUnicodeChar(e.getMetaState()
+                        & ~(KeyEvent.META_CTRL_MASK | KeyEvent.META_ALT_MASK | KeyEvent.META_META_MASK));
+                if (ch == '+') {
+                    zoom(1);
+                    return true;
+                }
                 switch (k) {
                     case KeyEvent.KEYCODE_S:
                         if (cur != null) {

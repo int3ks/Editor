@@ -95,9 +95,8 @@
                 <MenuItem x:Name="MenuDark" Click="Dark_Click" />
                 <MenuItem x:Name="MenuWrap" Click="Wrap_Click" />
                 <MenuItem x:Name="MenuNumbers" Click="Numbers_Click" />
-                <MenuItem Header="Größer" InputGestureText="Strg++" Click="Bigger_Click" />
-                <MenuItem Header="Kleiner" InputGestureText="Strg+-" Click="Smaller_Click" />
-                <MenuItem Header="Standardgröße" InputGestureText="Strg+0" Click="ResetZoom_Click" />
+                <Separator />
+                <MenuItem Header="Schrift …" Click="Font_Click" />
             </MenuItem>
             <MenuItem Header="_Tools">
                 <MenuItem Header="JSON formatieren" InputGestureText="Strg+Alt+J" Click="FormatJson_Click" />

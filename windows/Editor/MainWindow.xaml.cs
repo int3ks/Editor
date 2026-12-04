@@ -60,6 +60,7 @@ namespace InteksEditor
         private SearchPanel search;
         private bool dark = true, wrap, numbers = true, restoring;
         private double fontSize = 14;
+        private string fontFamily = "Consolas";
 
         public MainWindow()
         {
@@ -814,6 +815,7 @@ namespace InteksEditor
             Ed.WordWrap = wrap;
             Ed.ShowLineNumbers = numbers;
             Ed.FontSize = fontSize;
+            Ed.FontFamily = new FontFamily(fontFamily);
         }
 
         private void DarkTitleBar() => DarkTitleBar(this);
@@ -866,6 +868,7 @@ namespace InteksEditor
             public bool Wrap { get; set; }
             public bool Numbers { get; set; } = true;
             public double FontSize { get; set; } = 14;
+            public string FontFamily { get; set; } = "Consolas";
             public double Left { get; set; } = double.NaN;
             public double Top { get; set; } = double.NaN;
             public double Width { get; set; } = 1100;
@@ -886,7 +889,7 @@ namespace InteksEditor
             if (cur != null && cur.Document == Ed.Document) cur.Caret = Ed.CaretOffset;
             var st = new StateFile
             {
-                Active = docs.IndexOf(cur), Dark = dark, Wrap = wrap, Numbers = numbers, FontSize = fontSize,
+                Active = docs.IndexOf(cur), Dark = dark, Wrap = wrap, Numbers = numbers, FontSize = fontSize, FontFamily = fontFamily,
                 Maximized = WindowState == WindowState.Maximized
             };
             var b = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
@@ -918,6 +921,7 @@ namespace InteksEditor
             {
                 var st = JsonSerializer.Deserialize<StateFile>(File.ReadAllText(statePath));
                 dark = st.Dark; wrap = st.Wrap; numbers = st.Numbers; fontSize = st.FontSize;
+                if (!string.IsNullOrWhiteSpace(st.FontFamily)) fontFamily = st.FontFamily;
                 if (!double.IsNaN(st.Left) && !double.IsNaN(st.Top) && st.Width > 200 && st.Height > 150)
                 {
                     WindowStartupLocation = WindowStartupLocation.Manual;
@@ -1155,8 +1159,15 @@ namespace InteksEditor
         private void Dark_Click(object s, RoutedEventArgs e) { dark = !dark; ApplyColors(); ScheduleState(); }
         private void Wrap_Click(object s, RoutedEventArgs e) { wrap = !wrap; ApplyColors(); ScheduleState(); }
         private void Numbers_Click(object s, RoutedEventArgs e) { numbers = !numbers; ApplyColors(); ScheduleState(); }
-        private void Bigger_Click(object s, RoutedEventArgs e) => Zoom(1);
-        private void Smaller_Click(object s, RoutedEventArgs e) => Zoom(-1);
-        private void ResetZoom_Click(object s, RoutedEventArgs e) => Zoom(0);
+        private void Font_Click(object s, RoutedEventArgs e)
+        {
+            var r = FontBox.Show(this, fontFamily, fontSize, dark);
+            if (r == null) return;
+            fontFamily = r.Value.Family;
+            fontSize = r.Value.Size;
+            Ed.FontFamily = new FontFamily(fontFamily);
+            Ed.FontSize = fontSize;
+            ScheduleState();
+        }
     }
 }
