@@ -34,6 +34,10 @@ public class CodeEdit extends EditText {
         /** Tipp auf ein U+XXXX-Kästchen (Bereich des Zeichens). */
         default void onCodeTap(CodeEdit e, int start, int end) {
         }
+
+        /** Mit dem Finger gescrollt (Wischen oder Schwung) - für die Sprungknöpfe ↑/↓. */
+        default void onFingerScroll(CodeEdit e) {
+        }
     }
 
     Listener listener;
@@ -79,7 +83,7 @@ public class CodeEdit extends EditText {
         setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN);
         float dp = getResources().getDisplayMetrics().density;
-        barW = Math.round(10 * dp);
+        barW = Math.round(14 * dp);
         hitFinger = Math.round(32 * dp);
         hitThumb = Math.round(14 * dp);
         thumbMin = Math.round(36 * dp);
@@ -434,6 +438,7 @@ public class CodeEdit extends EditText {
             int y = Math.max(0, Math.min(ry, maxY));
             int x = Math.max(0, Math.min(rx, maxScrollX()));
             scrollTo(x, y);
+            if (listener != null) listener.onFingerScroll(this);
             boolean yDone = !flingY || ry != y || y == 0 || y == maxY;
             boolean xDone = !flingX || rx != x;
             if (yDone && xDone) fling.forceFinished(true);
@@ -521,6 +526,7 @@ public class CodeEdit extends EditText {
                     scrollTo(nx, Math.max(0, Math.min(getScrollY() + Math.round(lastY - ev.getY()), maxScrollY())));
                     lastX = ev.getX();
                     lastY = ev.getY();
+                    if (listener != null) listener.onFingerScroll(this);
                 } else dragBar(ev);
             } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                 if (drag == 3 && a == MotionEvent.ACTION_UP && !multiTouch) {
@@ -534,6 +540,8 @@ public class CodeEdit extends EditText {
             return true;
         }
         boolean r = super.onTouchEvent(ev);
+        if (a == MotionEvent.ACTION_MOVE && listener != null && ev.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+                && (getScrollX() != downSX || getScrollY() != downSY)) listener.onFingerScroll(this);
         if (a == MotionEvent.ACTION_DOWN) {
             downX = ev.getX();
             downY = ev.getY();

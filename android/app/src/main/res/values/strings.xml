@@ -78,6 +78,7 @@
     <string name="ed_dont_reload">Don\'t reload</string>
     <string name="ed_close_tab">Close tab</string>
     <string name="ed_compare_short">Compare</string>
+    <string name="ed_jump_top">Jump to start</string>
     <string name="ed_jump_end">Jump to end</string>
     <string name="ed_side_editor">%1$s (editor)</string>
     <string name="ed_side_file">%1$s (file)</string>

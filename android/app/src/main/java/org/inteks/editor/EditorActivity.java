@@ -91,7 +91,15 @@ public class EditorActivity extends Activity {
     private Doc cur;
     private Doc saveAsDoc;
     private LinearLayout menuBar, tabBar, findBar;
-    private TextView jumpEnd, statusEol, statusEnc;
+    private TextView jumpEnd, jumpTop, statusEol, statusEnc;
+    /** Sprungknöpfe ↑/↓ nach Finger-Scrollen für ein paar Sekunden zeigen. */
+    private boolean scrollBubbles;
+    private final Runnable hideBubbles = new Runnable() {
+        public void run() {
+            scrollBubbles = false;
+            updateJumpHint();
+        }
+    };
     private String fontFamily = "monospace";
     private LinearLayout statusBar;
     private FrameLayout editors;
@@ -221,31 +229,10 @@ public class EditorActivity extends Activity {
         editors = new FrameLayout(this);
         root.addView(editors, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
-        // nach dem Neuladen einer extern geänderten Datei: unauffälliger Knopf "ans Ende" (wie in der Claude-App)
-        jumpEnd = new TextView(this);
-        jumpEnd.setText("↓");
-        jumpEnd.setTextSize(18);
-        jumpEnd.setTextColor(0xFFFFFFFF);
-        jumpEnd.setGravity(Gravity.CENTER);
-        jumpEnd.setContentDescription(getString(R.string.ed_jump_end));
-        android.graphics.drawable.GradientDrawable jb = new android.graphics.drawable.GradientDrawable();
-        jb.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        jb.setColor(0xCC3F3F46);
-        jumpEnd.setBackground(jb);
-        jumpEnd.setElevation(dp(4)); // über den später hinzugefügten Editoren
-        jumpEnd.setVisibility(View.GONE);
-        jumpEnd.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                if (cur == null) return;
-                cur.jumpHint = false;
-                cur.edit.setSelection(cur.edit.length()); // Cursor ans Ende, EditText scrollt mit
-                cur.edit.requestFocus();
-                updateJumpHint();
-            }
-        });
-        FrameLayout.LayoutParams jl = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM | Gravity.END);
-        jl.setMargins(0, 0, dp(16), dp(16));
-        editors.addView(jumpEnd, jl);
+        // Sprungknöpfe (wie in der Claude-App): ↓ nach dem Neuladen einer extern geänderten Datei (bleibt bis zum
+        // Ende), ↑/↓ für ein paar Sekunden nach Finger-Scrollen. Rechts/unten Abstand zu den Scrollbars.
+        jumpEnd = jumpBubble("↓", R.string.ed_jump_end, Gravity.BOTTOM | Gravity.END, false);
+        jumpTop = jumpBubble("↑", R.string.ed_jump_top, Gravity.TOP | Gravity.END, true);
 
         // Alle suchen: Trefferliste unten, Antippen springt zur Stelle
         results = new LinearLayout(this);
@@ -429,6 +416,10 @@ public class EditorActivity extends Activity {
             public void onCursorChanged(CodeEdit e) {
                 if (d == cur) updateStatus();
             }
+
+            public void onFingerScroll(CodeEdit e) {
+                if (d == cur) fingerScrolled();
+            }
         };
         d.edit.addTextChangedListener(new TextWatcher() {
             private String before;
@@ -450,7 +441,7 @@ public class EditorActivity extends Activity {
         d.edit.setVisibility(View.GONE);
         d.edit.setOnScrollChangeListener(new View.OnScrollChangeListener() {
             public void onScrollChange(View v, int x, int y, int ox, int oy) {
-                if (d == cur && d.jumpHint) updateJumpHint();
+                if (d == cur && (d.jumpHint || scrollBubbles)) updateJumpHint();
             }
         });
         editors.addView(d.edit, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1086,15 +1077,71 @@ public class EditorActivity extends Activity {
         scheduleSave();
     }
 
+    private TextView jumpBubble(String arrow, int desc, int gravity, final boolean top) {
+        TextView b = new TextView(this);
+        b.setText(arrow);
+        b.setTextSize(18);
+        b.setTextColor(0xFFFFFFFF);
+        b.setGravity(Gravity.CENTER);
+        b.setContentDescription(getString(desc));
+        b.setTooltipText(getString(desc));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        bg.setColor(0xCC3F3F46);
+        b.setBackground(bg);
+        b.setElevation(dp(4)); // über den später hinzugefügten Editoren
+        b.setVisibility(View.GONE);
+        b.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (cur == null) return;
+                if (!top) cur.jumpHint = false;
+                cur.edit.setSelection(top ? 0 : cur.edit.length()); // Cursor an Anfang/Ende, EditText scrollt mit
+                cur.edit.requestFocus();
+                updateJumpHint();
+            }
+        });
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(40), dp(40), gravity);
+        lp.setMargins(0, top ? dp(12) : 0, dp(24), top ? 0 : dp(24));
+        editors.addView(b, lp);
+        return b;
+    }
+
+    /** Finger-Scrollen: ↑/↓ zeigen und nach 2,5 s ohne Scrollen wieder ausblenden. */
+    private void fingerScrolled() {
+        editors.removeCallbacks(hideBubbles);
+        editors.postDelayed(hideBubbles, 2500);
+        if (!scrollBubbles) {
+            scrollBubbles = true;
+            updateJumpHint();
+        }
+    }
+
     private void updateJumpHint() {
         updateJumpHint(true);
     }
 
     private void updateJumpHint(boolean clearAtEnd) {
         if (jumpEnd == null) return;
-        if (clearAtEnd && cur != null && cur.jumpHint && cur.edit.getLayout() != null && !cur.edit.canScrollVertically(1))
+        boolean laidOut = cur != null && cur.edit.getLayout() != null;
+        if (clearAtEnd && laidOut && cur.jumpHint && !cur.edit.canScrollVertically(1))
             cur.jumpHint = false; // Ende erreicht (oder Text passt ganz auf den Bildschirm)
-        jumpEnd.setVisibility(cur != null && cur.jumpHint ? View.VISIBLE : View.GONE);
+        boolean bubbles = scrollBubbles && laidOut;
+        showBubble(jumpEnd, cur != null && (cur.jumpHint || (bubbles && cur.edit.canScrollVertically(1))));
+        showBubble(jumpTop, bubbles && cur.edit.canScrollVertically(-1));
+    }
+
+    private void showBubble(final View b, boolean on) {
+        if (on) {
+            b.animate().cancel();
+            b.setAlpha(1f);
+            b.setVisibility(View.VISIBLE);
+        } else if (b.getVisibility() == View.VISIBLE && b.getAlpha() == 1f) {
+            b.animate().alpha(0f).setDuration(250).withEndAction(new Runnable() {
+                public void run() {
+                    b.setVisibility(View.GONE);
+                }
+            });
+        }
     }
 
     // ---------------------------------------------------------------- Rückgängig / Wiederholen
