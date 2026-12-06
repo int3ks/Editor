@@ -14,12 +14,17 @@ import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.ViewConfiguration;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
+import android.widget.OverScroller;
 
 /**
  * Textfeld des Editors: Festbreitenschrift, Zeilennummern-Spalte links (logische Zeilen, auch bei Umbruch),
  * Tab-Taste fügt ein Tabzeichen ein, meldet Cursorwechsel für die Statuszeile.
+ * Eigene Scrollbars (immer sichtbar, mit Finger/Maus ziehbar) und Wisch-Schwung wie im Browser.
  */
 public class CodeEdit extends EditText {
 
@@ -46,6 +51,24 @@ public class CodeEdit extends EditText {
     private final Paint eolPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int changeStart = -1, changeEnd = -1;
 
+    // Scrollbars + Schwung. Bewusst ohne Initialisierer: TextView kann setHorizontallyScrolling schon im
+    // Super-Konstruktor aufrufen, Feld-Initialisierer würden den Wert danach wieder überschreiben.
+    private boolean ready, hScroll;
+    private int barW, hitFinger, hitThumb, thumbMin, minFling, maxFling;
+    private final Paint trackPaint = new Paint();
+    private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint thumbActivePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private OverScroller fling;
+    private boolean flingX, flingY;
+    private VelocityTracker velocity;
+    /** Laufende Geste: 0 normal (TextView), 1 senkrechter Griff, 2 waagerechter Griff, 3 Schwung abgefangen. */
+    private int drag;
+    private float grab, lastX, lastY;
+    private int downSX, downSY, downSelS, downSelE;
+    private boolean multiTouch;
+    private int textVersion, cVer = -1, cFirst, cLast, cRight;
+    private Layout cLayout;
+
     public CodeEdit(Context c) {
         super(c);
         pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6, getResources().getDisplayMetrics());
@@ -55,8 +78,19 @@ public class CodeEdit extends EditText {
         setBackground(null);
         setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+        float dp = getResources().getDisplayMetrics().density;
+        barW = Math.round(10 * dp);
+        hitFinger = Math.round(32 * dp);
+        hitThumb = Math.round(14 * dp);
+        thumbMin = Math.round(36 * dp);
+        ViewConfiguration vc = ViewConfiguration.get(c);
+        minFling = vc.getScaledMinimumFlingVelocity();
+        maxFling = vc.getScaledMaximumFlingVelocity();
+        fling = new OverScroller(c);
+        ready = true;
         setHorizontallyScrolling(true);
-        setVerticalScrollBarEnabled(true);
+        setVerticalScrollBarEnabled(false); // ersetzt durch eigene, immer sichtbare Leisten (drawBars)
+        setHorizontalScrollBarEnabled(false);
         addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {
             }
@@ -70,6 +104,8 @@ public class CodeEdit extends EditText {
                 recomputeLines();
                 if (changeStart >= 0 && (showSpecial || emojiCodes)) applyCodeSpans(changeStart, changeEnd);
                 changeStart = changeEnd = -1;
+                textVersion++;
+                stopFling();
             }
         });
         updateGutter();
@@ -84,6 +120,9 @@ public class CodeEdit extends EditText {
         gutterPaint.setColor(bg);
         numPaint.setColor(text);
         wsPaint.setColor((text & 0x00FFFFFF) | 0xA0000000);
+        trackPaint.setColor((text & 0x00FFFFFF) | 0x18000000);
+        thumbPaint.setColor((text & 0x00FFFFFF) | 0x80000000);
+        thumbActivePaint.setColor((text & 0x00FFFFFF) | 0xD0000000);
         eolPaint.setColor((text & 0x00FFFFFF) | 0xB0000000);
         invalidate();
     }
@@ -227,7 +266,8 @@ public class CodeEdit extends EditText {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < digits; i++) sb.append('9');
         gutterW = lineNumbers ? (int) numPaint.measureText(sb.toString()) + 2 * pad : 0;
-        setPadding(gutterW + pad, pad, pad, pad);
+        // rechts/unten Platz für die Scrollbars, damit sie keinen Text verdecken
+        setPadding(gutterW + pad, pad, pad + barW, pad + (hScroll ? barW : 0));
         invalidate();
     }
 
@@ -242,14 +282,165 @@ public class CodeEdit extends EditText {
         int first = l.getLineForVertical(Math.max(0, top - pt)), last = l.getLineForVertical(bottom - pt);
         CharSequence t = getText();
         if (showSpecial) drawSpecial(c, l, t, first, last, pt);
-        if (!lineNumbers) return;
-        c.drawRect(left, top, left + gutterW, bottom, gutterPaint);
-        for (int i = first; i <= last && i < l.getLineCount(); i++) {
-            int start = l.getLineStart(i);
-            if (start > 0 && start <= t.length() && t.charAt(start - 1) != '\n') continue; // umgebrochene Fortsetzung
-            String s = String.valueOf(lineOf(start) + 1);
-            c.drawText(s, left + gutterW - pad - numPaint.measureText(s), l.getLineBaseline(i) + pt, numPaint);
+        if (lineNumbers) {
+            c.drawRect(left, top, left + gutterW, bottom, gutterPaint);
+            for (int i = first; i <= last && i < l.getLineCount(); i++) {
+                int start = l.getLineStart(i);
+                if (start > 0 && start <= t.length() && t.charAt(start - 1) != '\n') continue; // umgebrochene Fortsetzung
+                String s = String.valueOf(lineOf(start) + 1);
+                c.drawText(s, left + gutterW - pad - numPaint.measureText(s), l.getLineBaseline(i) + pt, numPaint);
+            }
         }
+        drawBars(c);
+    }
+
+    // ---------------------------------------------------------------- Scrollbars
+
+    @Override
+    public void setHorizontallyScrolling(boolean h) {
+        super.setHorizontallyScrolling(h);
+        if (!ready) return;
+        hScroll = h;
+        updateGutter();
+    }
+
+    private int maxScrollY() {
+        Layout l = getLayout();
+        if (l == null) return 0;
+        return Math.max(0, l.getHeight() + getTotalPaddingTop() + getTotalPaddingBottom() - getHeight());
+    }
+
+    /** Rechter Rand der breitesten sichtbaren Zeile - genauso begrenzt Android selbst das waagerechte Scrollen
+     *  (android.text.method.Touch). Zwischengespeichert, weil eine sehr lange Zeile teuer zu vermessen ist. */
+    private int contentRight() {
+        Layout l = getLayout();
+        if (l == null || !hScroll) return 0;
+        int pt = getTotalPaddingTop();
+        int first = l.getLineForVertical(Math.max(0, getScrollY() - pt));
+        int last = l.getLineForVertical(getScrollY() + getHeight() - pt);
+        if (l != cLayout || textVersion != cVer || first != cFirst || last != cLast) {
+            float r = 0;
+            for (int i = first; i <= last && i < l.getLineCount(); i++) r = Math.max(r, l.getLineRight(i));
+            cLayout = l;
+            cVer = textVersion;
+            cFirst = first;
+            cLast = last;
+            cRight = (int) Math.ceil(r);
+        }
+        return cRight;
+    }
+
+    private int maxScrollX() {
+        if (!hScroll) return 0;
+        return Math.max(0, contentRight() - (getWidth() - getTotalPaddingLeft() - getTotalPaddingRight()));
+    }
+
+    /** Länge der senkrechten Spur (unten Platz für die waagerechte, falls sichtbar). */
+    private int vTrack(int maxX) {
+        return getHeight() - (maxX > 0 ? barW : 0);
+    }
+
+    /** Griff: {Anfang, Länge} innerhalb der Spur. */
+    private float[] thumb(int track, int view, int max, int pos) {
+        float len = Math.min(track, Math.max(thumbMin, (float) track * view / (view + max)));
+        float start = max > 0 ? (track - len) * Math.max(0, Math.min(pos, max)) / max : 0;
+        return new float[]{start, len};
+    }
+
+    /** Senkrecht immer (Spur; Griff sobald es etwas zu scrollen gibt), waagerecht nur ohne Umbruch und nur
+     *  wenn eine sichtbare Zeile breiter als das Fenster ist. */
+    private void drawBars(Canvas c) {
+        int sx = getScrollX(), sy = getScrollY(), w = getWidth(), h = getHeight();
+        int maxY = maxScrollY(), maxX = maxScrollX();
+        int inset = barW / 5;
+        float r = barW / 2f;
+        int vt = vTrack(maxX);
+        c.drawRect(sx + w - barW, sy, sx + w, sy + vt, trackPaint);
+        if (maxY > 0) {
+            float[] t = thumb(vt, h, maxY, sy);
+            boolean act = drag == 1;
+            c.drawRoundRect(sx + w - barW + (act ? 0 : inset), sy + t[0], sx + w - (act ? 0 : inset), sy + t[0] + t[1],
+                    r, r, act ? thumbActivePaint : thumbPaint);
+        }
+        if (maxX > 0) {
+            int ht = w - barW;
+            c.drawRect(sx, sy + h - barW, sx + ht, sy + h, trackPaint);
+            float[] t = thumb(ht, w, maxX, sx);
+            boolean act = drag == 2;
+            c.drawRoundRect(sx + t[0], sy + h - barW + (act ? 0 : inset), sx + t[0] + t[1], sy + h - (act ? 0 : inset),
+                    r, r, act ? thumbActivePaint : thumbPaint);
+        }
+    }
+
+    /** Welche Leiste liegt unter dem Zeiger? Maus/Stift: ganze Leiste (Klick in die Spur springt dorthin).
+     *  Finger: nur der Griff (etwas großzügiger), damit Text am rechten/unteren Rand antippbar bleibt. */
+    private int barAt(MotionEvent ev) {
+        boolean finger = ev.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER;
+        float x = ev.getX(), y = ev.getY();
+        int w = getWidth(), h = getHeight(), maxY = maxScrollY(), maxX = maxScrollX();
+        int vt = vTrack(maxX);
+        if (maxY > 0 && y < vt && x >= w - (finger ? hitFinger : barW)) {
+            if (!finger) return 1;
+            float[] t = thumb(vt, h, maxY, getScrollY());
+            if (y >= t[0] - hitThumb && y <= t[0] + t[1] + hitThumb) return 1;
+        }
+        if (maxX > 0 && x < w - barW && y >= h - (finger ? hitFinger : barW)) {
+            if (!finger) return 2;
+            float[] t = thumb(w - barW, w, maxX, getScrollX());
+            if (x >= t[0] - hitThumb && x <= t[0] + t[1] + hitThumb) return 2;
+        }
+        return 0;
+    }
+
+    private void dragBar(MotionEvent ev) {
+        if (drag == 1) {
+            int maxX = maxScrollX(), maxY = maxScrollY(), vt = vTrack(maxX);
+            float[] t = thumb(vt, getHeight(), maxY, getScrollY());
+            float room = vt - t[1];
+            int y = room > 0 ? Math.round((ev.getY() - grab) / room * maxY) : 0;
+            scrollTo(Math.min(getScrollX(), maxX), Math.max(0, Math.min(y, maxY)));
+        } else {
+            int maxX = maxScrollX(), w = getWidth();
+            float[] t = thumb(w - barW, w, maxX, getScrollX());
+            float room = w - barW - t[1];
+            int x = room > 0 ? Math.round((ev.getX() - grab) / room * maxX) : 0;
+            scrollTo(Math.max(0, Math.min(x, maxX)), getScrollY());
+        }
+    }
+
+    // ---------------------------------------------------------------- Schwung (Fling)
+
+    private void stopFling() {
+        if (fling != null) fling.forceFinished(true);
+    }
+
+    private void startFling(float vx, float vy) {
+        if (!hScroll || Math.abs(vx) < Math.abs(vy) / 2) vx = 0; // überwiegend senkrecht -> nur senkrecht
+        if (Math.abs(vy) < Math.abs(vx) / 2) vy = 0;
+        if (Math.hypot(vx, vy) < minFling) return;
+        flingX = vx != 0;
+        flingY = vy != 0;
+        // waagerechte Grenze hängt von den sichtbaren Zeilen ab -> großzügig, je Bild in computeScroll begrenzt
+        fling.fling(getScrollX(), getScrollY(), Math.round(-vx), Math.round(-vy),
+                0, flingX ? Integer.MAX_VALUE / 4 : getScrollX(), 0, maxScrollY());
+        postInvalidateOnAnimation();
+    }
+
+    @Override
+    public void computeScroll() {
+        if (fling != null && !fling.isFinished() && fling.computeScrollOffset()) {
+            int rx = fling.getCurrX(), ry = fling.getCurrY();
+            int maxY = maxScrollY();
+            int y = Math.max(0, Math.min(ry, maxY));
+            int x = Math.max(0, Math.min(rx, maxScrollX()));
+            scrollTo(x, y);
+            boolean yDone = !flingY || ry != y || y == 0 || y == maxY;
+            boolean xDone = !flingX || rx != x;
+            if (yDone && xDone) fling.forceFinished(true);
+            else postInvalidateOnAnimation();
+            return;
+        }
+        super.computeScroll();
     }
 
     /** Leerzeichen ·, Tab →, Zeilenende CRLF/LF/CR - nur sichtbarer Bereich, sehr lange Zeilen begrenzt. */
@@ -295,12 +486,66 @@ public class CodeEdit extends EditText {
     private float downX, downY;
 
     @Override
-    public boolean onTouchEvent(android.view.MotionEvent ev) {
+    public boolean onTouchEvent(MotionEvent ev) {
+        int a = ev.getActionMasked();
+        if (velocity == null) velocity = VelocityTracker.obtain();
+        velocity.addMovement(ev);
+        if (a == MotionEvent.ACTION_DOWN) {
+            boolean wasFlinging = !fling.isFinished();
+            stopFling();
+            multiTouch = false;
+            drag = barAt(ev);
+            // Tipp in einen laufenden Schwung hält nur an (kein Cursor, keine Tastatur), Weiterziehen scrollt
+            if (drag == 0 && wasFlinging && ev.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) drag = 3;
+            if (drag == 1 || drag == 2) {
+                int maxX = maxScrollX();
+                float[] t = drag == 1 ? thumb(vTrack(maxX), getHeight(), maxScrollY(), getScrollY())
+                        : thumb(getWidth() - barW, getWidth(), maxX, getScrollX());
+                float p = drag == 1 ? ev.getY() : ev.getX();
+                grab = p >= t[0] && p <= t[0] + t[1] ? p - t[0] : t[1] / 2; // neben dem Griff: dorthin springen
+                dragBar(ev);
+                invalidate();
+            }
+            lastX = ev.getX();
+            lastY = ev.getY();
+            downSX = getScrollX();
+            downSY = getScrollY();
+            downSelS = getSelectionStart();
+            downSelE = getSelectionEnd();
+        }
+        if (a == MotionEvent.ACTION_POINTER_DOWN) multiTouch = true;
+        if (drag != 0) {
+            if (a == MotionEvent.ACTION_MOVE) {
+                if (drag == 3) {
+                    int nx = Math.max(0, Math.min(getScrollX() + Math.round(lastX - ev.getX()), maxScrollX()));
+                    scrollTo(nx, Math.max(0, Math.min(getScrollY() + Math.round(lastY - ev.getY()), maxScrollY())));
+                    lastX = ev.getX();
+                    lastY = ev.getY();
+                } else dragBar(ev);
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                if (drag == 3 && a == MotionEvent.ACTION_UP && !multiTouch) {
+                    velocity.computeCurrentVelocity(1000, maxFling);
+                    startFling(velocity.getXVelocity(), velocity.getYVelocity());
+                }
+                drag = 0;
+                releaseVt();
+                invalidate();
+            }
+            return true;
+        }
         boolean r = super.onTouchEvent(ev);
-        if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+        if (a == MotionEvent.ACTION_DOWN) {
             downX = ev.getX();
             downY = ev.getY();
-        } else if (ev.getActionMasked() == android.view.MotionEvent.ACTION_UP && listener != null
+        } else if (a == MotionEvent.ACTION_UP && ev.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER && !multiTouch
+                && (getScrollX() != downSX || getScrollY() != downSY)
+                && getSelectionStart() == downSelS && getSelectionEnd() == downSelE) {
+            // Finger hat gescrollt (nicht markiert) -> mit Schwung auslaufen lassen
+            velocity.computeCurrentVelocity(1000, maxFling);
+            startFling(velocity.getXVelocity(), velocity.getYVelocity());
+        }
+        if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) releaseVt();
+        if (a == MotionEvent.ACTION_UP && listener != null
                 && (showSpecial || emojiCodes)) {
             float slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
             if (Math.abs(ev.getX() - downX) < slop && Math.abs(ev.getY() - downY) < slop) {
@@ -326,9 +571,17 @@ public class CodeEdit extends EditText {
         return r;
     }
 
+    private void releaseVt() {
+        if (velocity != null) {
+            velocity.recycle();
+            velocity = null;
+        }
+    }
+
     @Override
     protected void onSelectionChanged(int selStart, int selEnd) {
         super.onSelectionChanged(selStart, selEnd);
+        if (drag == 0) stopFling();
         if (listener != null) listener.onCursorChanged(this);
     }
 
