@@ -14,3 +14,7 @@ windows/**/bin/
 windows/**/obj/
 windows/.vs/
 *.user
+/.vs
+/windows/Editor/.vs/Editor.slnx/FileContentIndex
+/windows/Editor/.vs/Editor.slnx/DesignTimeBuild
+/windows/Editor/.vs/Editor.slnx/v18
