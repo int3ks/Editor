@@ -17,6 +17,7 @@ import android.text.TextWatcher;
 import android.text.method.ArrowKeyMovementMethod;
 import android.util.TypedValue;
 import android.view.ActionMode;
+import android.view.ContextMenu;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Menu;
@@ -56,6 +57,7 @@ public class EditorActivity extends Activity {
 
     private static final int REQ_OPEN = 1, REQ_SAVE_AS = 2, REQ_LOGIN = 3, REQ_FONT = 4;
     private static final int MENU_FILE = 100, MENU_EDIT = 101, MENU_SEARCH = 102, MENU_VIEW = 103, MENU_TOOLS = 105, MENU_COMBINED = 106;
+    private static final int MENU_WEB = 110; // eigener Punkt im Rechtsklick-Menü der Maus
     private static final int MAX_BYTES = 8 * 1024 * 1024;
 
     static class Edit {
@@ -191,6 +193,27 @@ public class EditorActivity extends Activity {
         } catch (Exception e) {
             Toast.makeText(this, R.string.ed_no_browser, Toast.LENGTH_LONG).show();
         }
+    }
+
+    /**
+     * Rechtsklick-Menü der Maus: Android hat Ausschneiden/Kopieren/Alles auswählen/Teilen schon reigestellt,
+     * wir hängen „Im Web suchen" daran (eigene Gruppe -> dünne Linie darüber, wie vor „Teilen").
+     * Langtippen mit dem Finger läuft über die Auswahl-Werkzeugleiste (siehe onActionModeStarted); Android lässt
+     * das Menü dort leer, also gar nichts anhängen - sonst erschiene das Menü statt der Leiste.
+     */
+    private void webSearchItem(ContextMenu menu, View v) {
+        if (menu.size() == 0 || !(v instanceof TextView)) return;
+        final TextView tv = (TextView) v;
+        MenuItem item = menu.add(3, MENU_WEB, 100, R.string.ed_web_search);
+        item.setIcon(R.drawable.ic_search);
+        item.setEnabled(tv.getSelectionStart() != tv.getSelectionEnd());
+        item.setOnMenuItemClickListener(new MenuItem.OnMenuItemClickListener() {
+            @Override
+            public boolean onMenuItemClick(MenuItem it) {
+                webSearch(tv);
+                return true;
+            }
+        });
     }
 
     // ---------------------------------------------------------------- Oberfläche
@@ -439,6 +462,13 @@ public class EditorActivity extends Activity {
         d.session = session;
         d.edit = new CodeEdit(this);
         styleEdit(d.edit);
+        // Rechtsklick mit der Maus: Android füllt sein Menü, wir hängen „Im Web suchen" hinten dran.
+        d.edit.setOnCreateContextMenuListener(new View.OnCreateContextMenuListener() {
+            @Override
+            public void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo info) {
+                webSearchItem(menu, v);
+            }
+        });
         d.muting = true;
         d.edit.setText(codec.text);
         d.muting = false;
