@@ -99,4 +99,6 @@
     <string name="ed_char_edit">Zeichen bearbeiten</string>
     <string name="ed_font_from_file">Schrift aus Datei …</string>
     <string name="ed_font_invalid">Keine brauchbare Schriftdatei (.ttf/.otf)</string>
+    <string name="ed_web_search">Im Web suchen</string>
+    <string name="ed_no_browser">Kein Browser gefunden</string>
 </resources>

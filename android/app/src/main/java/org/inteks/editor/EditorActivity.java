@@ -16,6 +16,7 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.text.method.ArrowKeyMovementMethod;
 import android.util.TypedValue;
+import android.view.ActionMode;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Menu;
@@ -152,6 +153,44 @@ public class EditorActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         handleIntent(intent);
+    }
+
+    /**
+     * Auswahl-Werkzeugleiste (langes Drücken / Rechtsklick mit Maus): Android baut sie selbst -
+     * Schneiden, Kopieren, Einfügen, Teilen - eigene Punkte hängt man hier dran. Wie am PC „Im Web suchen“.
+     */
+    @Override
+    public void onActionModeStarted(ActionMode mode) {
+        super.onActionModeStarted(mode);
+        View focus = getCurrentFocus();
+        if (!(focus instanceof TextView) || mode.getMenu() == null) return;
+        final TextView tv = (TextView) focus;
+        MenuItem item = mode.getMenu().add(R.string.ed_web_search);
+        item.setIcon(R.drawable.ic_search);
+        item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+        item.setOnMenuItemClickListener(new MenuItem.OnMenuItemClickListener() {
+            @Override
+            public boolean onMenuItemClick(MenuItem it) {
+                webSearch(tv);
+                mode.finish();
+                return true;
+            }
+        });
+    }
+
+    /** Markierten Text in Google suchen: Auswahl wie beim Kopieren, Zeilenumbrüche als Leerzeichen, max. 500 Zeichen. */
+    private void webSearch(TextView tv) {
+        int a = Math.min(tv.getSelectionStart(), tv.getSelectionEnd());
+        int b = Math.max(tv.getSelectionStart(), tv.getSelectionEnd());
+        if (a < 0 || b <= a) return;
+        String sel = tv.getText().subSequence(a, b).toString().replaceAll("\\s+", " ").trim();
+        if (sel.length() > 500) sel = sel.substring(0, 500);
+        if (sel.isEmpty()) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(sel))));
+        } catch (Exception e) {
+            Toast.makeText(this, R.string.ed_no_browser, Toast.LENGTH_LONG).show();
+        }
     }
 
     // ---------------------------------------------------------------- Oberfläche
