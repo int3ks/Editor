@@ -1079,6 +1079,45 @@ namespace InteksEditor
         private void Undo_Click(object s, RoutedEventArgs e) => Ed.Undo();
         private void Redo_Click(object s, RoutedEventArgs e) => Ed.Redo();
         private void SelectAll_Click(object s, RoutedEventArgs e) => Ed.SelectAll();
+        private void Cut_Click(object s, RoutedEventArgs e) => Ed.Cut();
+        private void Copy_Click(object s, RoutedEventArgs e) => Ed.Copy();
+        private void Paste_Click(object s, RoutedEventArgs e) => Ed.Paste();
+        private void Delete_Click(object s, RoutedEventArgs e) => Ed.Delete();
+
+        /// <summary>Rechtsklick-Menü auf: nur anbieten, was gerade geht (grau wie in Notepad++).</summary>
+        private void EditMenu_Opened(object s, RoutedEventArgs e)
+        {
+            bool sel = Ed.SelectionLength > 0;
+            MenuCut.IsEnabled = MenuCopy.IsEnabled = MenuDelete.IsEnabled = sel;
+            MenuUndo.IsEnabled = Ed.CanUndo;
+            MenuRedo.IsEnabled = Ed.CanRedo;
+            string text = WebSearchText();
+            MenuWeb.IsEnabled = text.Length > 0;
+            MenuWeb.Header = text.Length == 0 ? "Im Web suchen"
+                : "Im Web suchen: „" + (text.Length > 24 ? text.Substring(0, 24) + "…" : text) + "“";
+        }
+
+        /// <summary>Menü zu, Fokus zurück in den Text - sonst landet die nächste Taste nirgends.</summary>
+        private void EditMenu_Closed(object s, RoutedEventArgs e) { if (IsActive) Ed.Focus(); }
+
+        /// <summary>Markierter Text als Suchbegriff; Zeilenumbrüche werden Leerzeichen, dem Browser zuliebe.</summary>
+        private string WebSearchText()
+        {
+            string sel = Regex.Replace(Ed.SelectedText ?? "", "\\s+", " ").Trim();
+            return sel.Length > 500 ? sel.Substring(0, 500) : sel;
+        }
+
+        /// <summary>Markierten Text in Google suchen (Standardbrowser).</summary>
+        private void WebSearch_Click(object s, RoutedEventArgs e)
+        {
+            string text = WebSearchText();
+            if (text.Length == 0) return;
+            try
+            {
+                Process.Start(new ProcessStartInfo("https://www.google.com/search?q=" + Uri.EscapeDataString(text)) { UseShellExecute = true });
+            }
+            catch (Exception ex) { Status.Text = "Web-Suche fehlgeschlagen: " + ex.Message; }
+        }
 
         private void Eol_Click(object s, RoutedEventArgs e)
         {

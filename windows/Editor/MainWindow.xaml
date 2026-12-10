@@ -11,6 +11,33 @@
         <SolidColorBrush x:Key="BarText" Color="#FFE0E0E0" />
         <SolidColorBrush x:Key="Hover" Color="#FF3E3E42" />
 
+        <!-- Kontextmenüs: eigenes, schlichtes Template. Das Standard-Template von WPF malt links einen
+             hellen Icon-Grabben (wo Windows Häkchen zeigt) - der bleibt weiß, egal welcher Hintergrund.
+             Hintergrund/Rahmen kann jede Menü-Erzeugung im Code weiter selbst überschreiben. -->
+        <Style TargetType="ContextMenu">
+            <Setter Property="Background" Value="{StaticResource BarBrush}" />
+            <Setter Property="BorderBrush" Value="#FF3F3F46" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Setter Property="ItemsPanel">
+                <Setter.Value>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Vertical" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                    </ItemsPanelTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" Padding="0,3">
+                            <ItemsPresenter SnapsToDevicePixels="True" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style TargetType="Separator">
             <Setter Property="Template">
                 <Setter.Value>
@@ -31,11 +58,17 @@
                             <Border x:Name="Bd" Background="Transparent" Padding="12,6,14,6">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="Gesture" Grid.Column="1" Text="{TemplateBinding InputGestureText}"
+                                    <!-- Haken-Spalte: bekommen nur abwählbare Punkte (IsCheckable), alle anderen
+                                         Menüe bleiben wie bisher randbündig -->
+                                    <Border x:Name="CheckCol" Width="20" Visibility="Collapsed">
+                                        <TextBlock x:Name="Check" Text="✓" HorizontalAlignment="Center" Visibility="Collapsed" />
+                                    </Border>
+                                    <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="Gesture" Grid.Column="2" Text="{TemplateBinding InputGestureText}"
                                                Margin="32,0,0,0" Foreground="#FF9A9A9A" VerticalAlignment="Center" />
                                 </Grid>
                             </Border>
@@ -50,6 +83,16 @@
                             <Trigger Property="IsHighlighted" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource Hover}" />
                             </Trigger>
+                            <Trigger Property="IsCheckable" Value="True">
+                                <Setter TargetName="CheckCol" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsCheckable" Value="True" />
+                                    <Condition Property="IsChecked" Value="True" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Check" Property="Visibility" Value="Visible" />
+                            </MultiTrigger>
                             <Trigger Property="Role" Value="TopLevelHeader">
                                 <Setter TargetName="Gesture" Property="Visibility" Value="Collapsed" />
                             </Trigger>
@@ -147,7 +190,26 @@
 
         <Grid>
             <ae:TextEditor x:Name="Ed" FontFamily="Consolas" FontSize="14" ShowLineNumbers="True"
-                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Visible" Padding="4,2,0,0" />
+                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Visible" Padding="4,2,0,0">
+                <!-- AvalonEdit bringt kein eigenes Kontextmenü mit; deshalb hier das klassische Edit-Menü.
+                     Hintergrund/Rahmen wie bei Tab- und Statusleisten-Menüs, sonst stünde dunkles Grau auf Weiß. -->
+                <ae:TextEditor.ContextMenu>
+                    <ContextMenu x:Name="EditMenu" Background="{StaticResource BarBrush}" BorderBrush="#FF3F3F46"
+                                 Opened="EditMenu_Opened" Closed="EditMenu_Closed">
+                        <MenuItem x:Name="MenuUndo" Header="Rückgängig" InputGestureText="Strg+Z" Click="Undo_Click" />
+                        <MenuItem x:Name="MenuRedo" Header="Wiederholen" InputGestureText="Strg+Y" Click="Redo_Click" />
+                        <Separator />
+                        <MenuItem x:Name="MenuCut" Header="Ausschneiden" InputGestureText="Strg+X" Click="Cut_Click" />
+                        <MenuItem x:Name="MenuCopy" Header="Kopieren" InputGestureText="Strg+C" Click="Copy_Click" />
+                        <MenuItem Header="Einfügen" InputGestureText="Strg+V" Click="Paste_Click" />
+                        <MenuItem x:Name="MenuDelete" Header="Löschen" InputGestureText="Entf" Click="Delete_Click" />
+                        <Separator />
+                        <MenuItem Header="Alles markieren" InputGestureText="Strg+A" Click="SelectAll_Click" />
+                        <Separator />
+                        <MenuItem x:Name="MenuWeb" Header="Im Web suchen" Click="WebSearch_Click" />
+                    </ContextMenu>
+                </ae:TextEditor.ContextMenu>
+            </ae:TextEditor>
             <!-- Nach dem Neuladen einer extern geänderten Datei: unauffälliger Knopf "ans Ende" -->
             <Border x:Name="JumpEnd" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                     Margin="0,0,28,22" Width="34" Height="34" CornerRadius="17" Background="#CC3F3F46"
