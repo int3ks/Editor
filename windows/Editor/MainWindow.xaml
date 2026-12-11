@@ -5,9 +5,17 @@
         Title="Editor" Width="1100" Height="750" Background="#FF1E1E1E"
         Icon="editor.ico">
 
+    <!-- Eigene Titelleiste mit Tabs (wie der neue Windows-Editor). Der Rahmen bleibt der native, deshalb
+             funktionieren Ecken, Schatten und Aero-Snap weiter; die Buttons unten rechts zeichnen wir selbst. -->
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="38" ResizeBorderThickness="6" CornerRadius="0" GlassFrameThickness="0"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
     <Window.Resources>
-        <!-- dunkles Menü wie in der Android-App (Leisten immer dunkel) -->
-        <SolidColorBrush x:Key="BarBrush" Color="#FF2D2D30" />
+        <!-- dunkles Menü wie in der Android-App (Leisten immer dunkel). Die Tabs sind bewusst heller
+             als diese Leisten (siehe RefreshTabs in MainWindow.xaml.cs), damit sie abgehoben wirken. -->
+        <SolidColorBrush x:Key="BarBrush" Color="#FF232326" />
         <SolidColorBrush x:Key="BarText" Color="#FFE0E0E0" />
         <SolidColorBrush x:Key="Hover" Color="#FF3E3E42" />
 
@@ -104,9 +112,56 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <!-- Fensterbuttons: Hover-Farbe steht in Tag (Close = Rot), damit eine Vorlage für alle reicht -->
+        <Style x:Key="CapBtn" TargetType="Button">
+            <Setter Property="Width" Value="46" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{StaticResource BarText}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="Tag" Value="{StaticResource Hover}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <DockPanel>
+        <!-- Titelleiste: Icon, Tabs und Fensterbuttons in einer Zeile. Freier Platz = Fenster ziehen,
+             Doppelklick dort = neue Notiz (Klicks auf Tabs und das ✕ werden unten aussortiert). -->
+        <Border x:Name="TitleRow" DockPanel.Dock="Top" Height="38" Background="{StaticResource BarBrush}"
+                WindowChrome.IsHitTestVisibleInChrome="True">
+            <DockPanel>
+                <Image DockPanel.Dock="Left" Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}"
+                       Width="16" Height="16" Margin="10,0,8,0" />
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button x:Name="BtnMin" Style="{StaticResource CapBtn}" Content="&#xE921;" ToolTip="Minimieren" Click="Min_Click" />
+                    <Button x:Name="BtnMax" Style="{StaticResource CapBtn}" Content="&#xE922;" ToolTip="Maximieren" Click="Max_Click" />
+                    <Button x:Name="BtnClose" Style="{StaticResource CapBtn}" Content="&#xE8BB;" Tag="#FFE81123"
+                            ToolTip="Schließen" Click="CloseWin_Click" />
+                </StackPanel>
+                <ScrollViewer x:Name="TabScroll" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                              PreviewMouseWheel="TabScroll_Wheel">
+                    <Grid x:Name="TabArea" Background="Transparent" MouseLeftButtonDown="TabArea_MouseDown">
+                        <StackPanel x:Name="TabPanel" Orientation="Horizontal" HorizontalAlignment="Left" />
+                    </Grid>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
         <Menu x:Name="MenuBar" DockPanel.Dock="Top" Background="{StaticResource BarBrush}" Padding="4,0">
             <MenuItem Header="_Datei" x:Name="MenuFile" SubmenuOpened="MenuFile_Opened">
                 <MenuItem Header="Neu" InputGestureText="Strg+N" Click="New_Click" />
@@ -151,16 +206,6 @@
                 <MenuItem Header="Zwei Tabs vergleichen" Click="CompareMenu_Click" />
             </MenuItem>
         </Menu>
-
-        <!-- Tableiste: Doppelklick auf freie Fläche = neue Notiz, mittlere Maustaste auf Tab = schließen -->
-        <Border DockPanel.Dock="Top" Background="{StaticResource BarBrush}">
-            <ScrollViewer x:Name="TabScroll" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
-                          PreviewMouseWheel="TabScroll_Wheel">
-                <Grid x:Name="TabArea" Background="Transparent" MouseLeftButtonDown="TabArea_MouseDown">
-                    <StackPanel x:Name="TabPanel" Orientation="Horizontal" HorizontalAlignment="Left" />
-                </Grid>
-            </ScrollViewer>
-        </Border>
 
         <!-- Statusleiste; Zeilenende und Kodierung anklicken = umstellen (wie Notepad++) -->
         <DockPanel DockPanel.Dock="Bottom" Background="#FF007ACC" TextElement.Foreground="White"

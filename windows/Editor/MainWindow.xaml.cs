@@ -108,6 +108,7 @@ namespace InteksEditor
             codeGen.CodeClicked = (off, len) => CharCode(off, len);
             Ed.TextArea.TextView.BackgroundRenderers.Add(eolRenderer);
             SourceInitialized += (s, e) => DarkTitleBar();
+            StateChanged += (s, e) => SyncMaxGlyph();
         }
 
         // ---------------------------------------------------------------- Notizordner
@@ -257,12 +258,21 @@ namespace InteksEditor
                 if (d.Note) { autosaveTimer.Stop(); autosaveTimer.Start(); }
             };
 
-            var title = new TextBlock { FontSize = 14, Padding = new Thickness(12, 7, 4, 7), VerticalAlignment = VerticalAlignment.Center };
-            var close = new TextBlock { Text = "✕", FontSize = 12, Padding = new Thickness(6, 7, 10, 7), Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0x9A, 0x9A)), VerticalAlignment = VerticalAlignment.Center };
+            var title = new TextBlock { FontSize = 14, Padding = new Thickness(12, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center };
+            var close = new TextBlock { Text = "✕", FontSize = 12, Padding = new Thickness(6, 0, 10, 0), Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0x9A, 0x9A)), VerticalAlignment = VerticalAlignment.Center };
             var sp = new StackPanel { Orientation = Orientation.Horizontal };
             sp.Children.Add(title);
             sp.Children.Add(close);
-            var tab = new Border { Child = sp, Margin = new Thickness(0, 0, 1, 0), Cursor = Cursors.Hand };
+            // kleiner Tab als „Pille", mittig in der Titelleiste; der 3 px-Abstand trennt die Tabs voneinander
+            var tab = new Border
+            {
+                Child = sp,
+                Height = 24,
+                CornerRadius = new CornerRadius(4),
+                Margin = new Thickness(0, 0, 3, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand
+            };
             tab.MouseLeftButtonUp += (s, e) =>
             {
                 if (e.OriginalSource == close) return;
@@ -313,15 +323,15 @@ namespace InteksEditor
 
         private void RefreshTabs()
         {
-            var active = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
-            var inactive = new SolidColorBrush(Color.FromRgb(0x2D, 0x2D, 0x30));
+            var active = new SolidColorBrush(Color.FromRgb(0x5A, 0x5A, 0x61));   // aktueller Tab hell
+            var inactive = new SolidColorBrush(Color.FromRgb(0x2D, 0x2D, 0x30)); // die anderen dunkel
             var marked = new SolidColorBrush(Color.FromRgb(0x3A, 0x4A, 0x5E));
             foreach (Doc d in docs)
             {
                 if (d == cur) d.Marked = false;
                 d.Title.Text = (d.Dirty ? "*" : "") + DisplayName(d);
                 d.Tab.Background = d == cur ? active : d.Marked ? marked : inactive;
-                d.Title.Foreground = d == cur ? Brushes.White : new SolidColorBrush(Color.FromRgb(0xB0, 0xB0, 0xB0));
+                d.Title.Foreground = d == cur ? Brushes.White : new SolidColorBrush(Color.FromRgb(0xB4, 0xB4, 0xB4));
                 d.Tab.ToolTip = d.Path ?? System.IO.Path.Combine(notesDir, d.Name);
             }
             if (cur != null) Title = DisplayName(cur) + " – Editor";
@@ -855,6 +865,8 @@ namespace InteksEditor
                 var hwnd = new WindowInteropHelper(w).Handle;
                 int on = 1;
                 DwmSetWindowAttribute(hwnd, 20, ref on, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+                int caption = 0x00262323; // DWMWA_CAPTION_COLOR: Titelleiste im Grau der Menüleiste (COLORREF = 0x00BBGGRR)
+                DwmSetWindowAttribute(hwnd, 35, ref caption, sizeof(int));
             }
             catch { }
         }
@@ -1045,8 +1057,31 @@ namespace InteksEditor
 
         private void TabArea_MouseDown(object sender, MouseButtonEventArgs e)
         {
-            if (e.ClickCount == 2) NewNote(); // Doppelklick auf freie Fläche der Tableiste
+            // Nur der freie Platz in der Titelleiste ist „Titelleiste": Tabs und das ✕ melden sich vorher ab.
+            if (!ReferenceEquals(e.OriginalSource, TabArea)) return;
+            if (e.ClickCount == 2) { NewNote(); return; } // Doppelklick auf freie Fläche = neue Notiz
+            if (WindowState == WindowState.Maximized) RestoreAt(e);
+            DragMove();
         }
+
+        /// <summary>Maximiertes Fenster beim Ziehen an der Maus wieder einfenstern.</summary>
+        private void RestoreAt(MouseButtonEventArgs e)
+        {
+            var p = PointToScreen(e.GetPosition(this));
+            double w = RestoreBounds.Width, h = RestoreBounds.Height;
+            WindowState = WindowState.Normal;
+            Width = w; Height = h;
+            Left = p.X - w / 2; Top = Math.Max(0, p.Y - h / 2);
+        }
+
+        private void SyncMaxGlyph() { if (BtnMax != null) BtnMax.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922"; }
+
+        private void Min_Click(object s, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+        private void Max_Click(object s, RoutedEventArgs e) =>
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+        private void CloseWin_Click(object s, RoutedEventArgs e) => Close();
 
         private void TabScroll_Wheel(object sender, MouseWheelEventArgs e)
         {
