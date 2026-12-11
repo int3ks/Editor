@@ -795,10 +795,18 @@ namespace InteksEditor
             var doc = cur.Document;
             int selLen = Ed.SelectionLength;
             int selLines = 0;
-            if (selLen > 0)
-            {
+            if (selLen > 0) {
                 int a = Ed.SelectionStart, b = a + selLen;
-                selLines = doc.GetLineByOffset(b).LineNumber - doc.GetLineByOffset(a).LineNumber + 1;
+                // Clamp to valid document bounds
+                a = Math.Min(a, doc.TextLength);
+                b = Math.Min(b, doc.TextLength);
+                if (b > a) {
+                    var endLine = doc.GetLineByOffset(b);
+                    // Endet die Auswahl direkt nach einem Zeilenumbruch, beginnt die Folgezeile genau an b
+                    // und wird nicht mitgezählt (wie in Notepad++)
+                    if (endLine.Offset == b) endLine = doc.GetLineByOffset(b - 1);
+                    selLines = endLine.LineNumber - doc.GetLineByOffset(a).LineNumber + 1;
+                }
             }
             Status.Text = $"length : {doc.TextLength:N0}    lines : {doc.LineCount:N0}    Ln : {Ed.TextArea.Caret.Line}    " +
                           $"Col : {Ed.TextArea.Caret.Column}    Sel : {selLen} | {selLines}";
