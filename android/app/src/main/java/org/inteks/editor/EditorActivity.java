@@ -87,6 +87,7 @@ public class EditorActivity extends Activity {
         int diskLen = -1;
         boolean missing;  // Datei fehlt, schon nachgefragt
         boolean jumpHint; // nach externem Neuladen: "ans Ende"-Knopf zeigen
+        String pendingExt; // andere Dateien: neuer Dateityp, Umbenennen erst beim Speichern (mit Nachfrage)
         final ArrayList<Edit> undo = new ArrayList<>(), redo = new ArrayList<>();
     }
 
@@ -101,7 +102,7 @@ public class EditorActivity extends Activity {
     private Doc dragDoc;
     private boolean dragging, dragMoved;
     private float dragDownX, dragRawX, dragGrab, dragLeft;
-    private TextView jumpEnd, jumpTop, statusEol, statusEnc;
+    private TextView jumpEnd, jumpTop, statusEol, statusEnc, statusType;
     /** Sprungknöpfe ↑/↓ nach Finger-Scrollen für ein paar Sekunden zeigen. */
     private boolean scrollBubbles;
     private final Runnable hideBubbles = new Runnable() {
@@ -366,7 +367,7 @@ public class EditorActivity extends Activity {
         results.setVisibility(View.GONE);
         root.addView(results);
 
-        // Statusleiste; Zeilenende und Kodierung antippen = umstellen (wie Notepad++)
+        // Statusleiste; Dateityp, Zeilenende und Kodierung antippen = umstellen (wie Notepad++)
         statusBar = new LinearLayout(this);
         statusBar.setGravity(Gravity.CENTER_VERTICAL);
         status = statusText();
@@ -374,8 +375,15 @@ public class EditorActivity extends Activity {
         statusBar.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         statusEol = statusText();
         statusEnc = statusText();
+        statusType = statusText();
         TypedValue ripple = new TypedValue();
         getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+        statusType.setBackgroundResource(ripple.resourceId);
+        statusType.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                showTypeMenu(v);
+            }
+        });
         statusEol.setBackgroundResource(ripple.resourceId);
         statusEnc.setBackgroundResource(ripple.resourceId);
         statusEol.setOnClickListener(new View.OnClickListener() {
@@ -388,6 +396,7 @@ public class EditorActivity extends Activity {
                 showFormatMenu(v, false);
             }
         });
+        statusBar.addView(statusType);
         statusBar.addView(statusEol);
         statusBar.addView(statusEnc);
         root.addView(statusBar);
@@ -481,6 +490,7 @@ public class EditorActivity extends Activity {
         status.setTextColor(cStatusText);
         statusEol.setTextColor(cStatusText);
         statusEnc.setTextColor(cStatusText);
+        statusType.setTextColor(cStatusText);
         for (Doc d : docs) styleEdit(d.edit);
         refreshTabs();
     }
@@ -668,6 +678,7 @@ public class EditorActivity extends Activity {
     private void refreshTabs() {
         for (Doc d : docs) {
             if (d == cur) d.marked = false;
+            d.edit.setFileName(effectiveName(d)); // Kommentare grau nach Endung (auch nach Umbenennen / Typwechsel)
             d.tabTitle.setText((d.dirty ? "*" : "") + (d.readOnly ? "🔒 " : "") + title(d));
             d.tab.setBackgroundColor(d == cur ? cTabActive : d.marked ? 0xFF3A4A5E : cTab);
             d.tabTitle.setTextColor(d == cur ? 0xFFFFFFFF : 0xFFB0B0B0);
@@ -1554,6 +1565,10 @@ public class EditorActivity extends Activity {
             saveAs(d);
             return;
         }
+        if (d.pendingExt != null) {
+            askRenameOnSave(d);
+            return;
+        }
         final byte[] data = d.codec.encode(d.edit.getText().toString());
         new Thread(new Runnable() {
             public void run() {
@@ -1597,7 +1612,8 @@ public class EditorActivity extends Activity {
 
     private void saveAs(Doc d) {
         saveAsDoc = d;
-        String name = d.name.contains(".") ? d.name : d.name + ".txt";
+        String name = effectiveName(d);
+        if (!name.contains(".")) name += ".txt";
         Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("text/plain").putExtra(Intent.EXTRA_TITLE, name);
         try {
@@ -1657,6 +1673,7 @@ public class EditorActivity extends Activity {
             Doc d = saveAsDoc;
             d.uri = toFileUri(uri);
             d.name = displayName(uri);
+            d.pendingExt = null;
             if (d.readOnly) { // Session-Tab wird eine normale, bearbeitbare Datei
                 d.readOnly = false;
                 d.session = false;
@@ -1996,8 +2013,16 @@ public class EditorActivity extends Activity {
         String n = raw.trim().replaceAll("[\\\\/:*?\"<>|]", "_");
         if (n.isEmpty()) return;
         if (!n.contains(".")) n += ".txt";
-        if (n.equalsIgnoreCase(d.name) || nameTaken(n)) return;
-        // OneDrive: unter neuem Namen neu anlegen, alte Datei löschen
+        renameNoteTo(d, n);
+    }
+
+    /** Notiz umbenennen (OneDrive: unter neuem Namen neu anlegen, alte Datei löschen). false = Name schon vergeben. */
+    private boolean renameNoteTo(Doc d, String n) {
+        if (n.equalsIgnoreCase(d.name)) return true;
+        if (nameTaken(n)) {
+            Toast.makeText(this, getString(R.string.ed_name_taken, n), Toast.LENGTH_LONG).show();
+            return false;
+        }
         if (d.itemId != null) pendingDeletes.add(d.itemId + "|");
         d.name = n;
         d.itemId = null;
@@ -2005,8 +2030,163 @@ public class EditorActivity extends Activity {
         d.rev++;
         d.dirty = true;
         refreshTabs();
+        updateStatus();
         scheduleSave();
         requestSync();
+        return true;
+    }
+
+    // ---------------------------------------------------------------- Dateityp (Statusleiste)
+
+    private static final String[] TYPE_LABELS = {"Text", "JSON", "XML", "CSS", "YAML", "Markdown", "INI", "SQL", "C#",
+            "Java", "JavaScript", "PowerShell", "Batch"};
+    private static final String[] TYPE_EXTS = {".txt", ".json", ".xml", ".css", ".yaml", ".md", ".ini", ".sql", ".cs",
+            ".java", ".js", ".ps1", ".bat"};
+
+    private static String extOf(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(dot) : "";
+    }
+
+    private static String baseOf(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
+    }
+
+    /** Name mit gewähltem, noch nicht gespeichertem Dateityp (für Färbung, Statusleiste, Speichern unter). */
+    private static String effectiveName(Doc d) {
+        return d.pendingExt == null ? d.name : baseOf(d.name) + d.pendingExt;
+    }
+
+    private static String typeLabel(String ext) {
+        if (ext.isEmpty()) return "Text";
+        if (ext.equalsIgnoreCase(".yml")) return "YAML";
+        for (int i = 0; i < TYPE_EXTS.length; i++) if (TYPE_EXTS[i].equalsIgnoreCase(ext)) return TYPE_LABELS[i];
+        return ext.substring(1).toUpperCase(Locale.ROOT);
+    }
+
+    private void showTypeMenu(View anchor) {
+        if (cur == null) return;
+        final Doc d = cur;
+        final String now = extOf(effectiveName(d));
+        PopupMenu pm = new PopupMenu(this, anchor);
+        Menu m = pm.getMenu();
+        boolean known = false;
+        for (int i = 0; i < TYPE_LABELS.length; i++) {
+            boolean on = TYPE_EXTS[i].equalsIgnoreCase(now);
+            known |= on;
+            m.add(1, i, i, TYPE_LABELS[i]).setChecked(on);
+        }
+        m.add(1, TYPE_LABELS.length, TYPE_LABELS.length, getString(R.string.ed_type_other)).setChecked(!known);
+        m.setGroupCheckable(1, true, true);
+        m.setGroupEnabled(1, !d.readOnly);
+        pm.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+            public boolean onMenuItemClick(MenuItem item) {
+                if (!docs.contains(d) || d.readOnly) return true;
+                int i = item.getItemId();
+                if (i < TYPE_EXTS.length) {
+                    setType(d, TYPE_EXTS[i]);
+                    return true;
+                }
+                final EditText in = new EditText(EditorActivity.this);
+                in.setSingleLine(true);
+                in.setHint(R.string.ed_type_hint);
+                in.setText(now.isEmpty() ? "" : now.substring(1));
+                in.selectAll();
+                new AlertDialog.Builder(EditorActivity.this)
+                        .setTitle(R.string.ed_type)
+                        .setView(in)
+                        .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface di, int w) {
+                                String x = in.getText().toString().trim().replaceAll("[\\\\/:*?\"<>|\\s.]", "");
+                                if (!x.isEmpty() && docs.contains(d)) setType(d, "." + x.toLowerCase(Locale.ROOT));
+                            }
+                        })
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show();
+                return true;
+            }
+        });
+        pm.show();
+    }
+
+    /** Dateityp wechseln: Notiz wird sofort umbenannt, andere Dateien erst beim Speichern (mit Nachfrage).
+     *  Färbung passt sich an; JSON/XML/CSS wird einmal formatiert, wenn der Text gültig ist (rückgängig mit Strg+Z). */
+    private void setType(Doc d, String ext) {
+        if (ext.equalsIgnoreCase(extOf(effectiveName(d)))) return;
+        String newName = baseOf(d.name) + ext;
+        if (d.note) {
+            if (!renameNoteTo(d, newName)) return;
+        } else if (d.uri == null) {
+            d.name = newName;
+        } else {
+            d.pendingExt = ext.equalsIgnoreCase(extOf(d.name)) ? null : ext;
+        }
+        refreshTabs();
+        updateStatus();
+        scheduleSave();
+        String e = ext.toLowerCase(Locale.ROOT);
+        String kind = e.equals(".json") ? "JSON" : e.equals(".xml") ? "XML" : e.equals(".css") ? "CSS" : null;
+        if (kind != null && d == cur) format(kind, true);
+    }
+
+    /** Speichern nach Typwechsel: Datei umbenennen, alten Namen behalten oder abbrechen. */
+    private void askRenameOnSave(final Doc d) {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.ed_save)
+                .setMessage(getString(R.string.ed_rename_on_save, d.name, effectiveName(d)))
+                .setPositiveButton(R.string.ed_rename_do, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        renameFileAndSave(d);
+                    }
+                })
+                .setNeutralButton(R.string.ed_rename_keep, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        d.pendingExt = null;
+                        refreshTabs();
+                        updateStatus();
+                        save(d);
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    /** Datei auf dem Gerät umbenennen und speichern; geht das nicht (Anbieter kann kein Umbenennen, Name vergeben),
+     *  bleibt "Speichern unter" mit dem neuen Namen. */
+    private void renameFileAndSave(Doc d) {
+        if (!docs.contains(d) || d.uri == null) return;
+        String newName = effectiveName(d);
+        Uri nu = null;
+        try {
+            if ("file".equals(d.uri.getScheme())) {
+                java.io.File f = new java.io.File(d.uri.getPath()), t = new java.io.File(f.getParentFile(), newName);
+                if (!t.exists() && f.renameTo(t)) nu = Uri.fromFile(t);
+            } else {
+                nu = android.provider.DocumentsContract.renameDocument(getContentResolver(), d.uri, newName);
+                if (nu != null) {
+                    try {
+                        getContentResolver().takePersistableUriPermission(nu,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    } catch (Exception ignore) {
+                    }
+                }
+            }
+        } catch (Exception ignore) {
+            nu = null;
+        }
+        if (nu == null) {
+            Toast.makeText(this, getString(R.string.ed_rename_failed, newName), Toast.LENGTH_LONG).show();
+            saveAs(d);
+            return;
+        }
+        d.uri = "file".equals(nu.getScheme()) ? nu : toFileUri(nu);
+        d.name = "file".equals(nu.getScheme()) ? newName : displayName(nu);
+        d.pendingExt = null;
+        refreshTabs();
+        updateStatus();
+        scheduleSave();
+        save(d);
     }
 
     private void toast(final String s) {
@@ -2072,19 +2252,24 @@ public class EditorActivity extends Activity {
                 .show();
     }
 
-    // ---------------------------------------------------------------- Tools: JSON / XML formatieren
+    // ---------------------------------------------------------------- Tools: JSON / XML / CSS formatieren
 
     /** Markierung (sonst ganzen Tab) formatieren; rückgängig mit Strg+Z. Bei Syntaxfehler Cursor an die Stelle. */
-    private void format(boolean json) {
+    private void format(String kind) {
+        format(kind, false);
+    }
+
+    /** kind = "JSON", "XML" oder "CSS". silent: ganzer Tab, bei Fehlern still nichts tun (Dateityp gewechselt). */
+    private void format(String kind, boolean silent) {
         if (cur == null) return;
         if (cur.readOnly) {
-            Toast.makeText(this, R.string.ed_readonly, Toast.LENGTH_SHORT).show();
+            if (!silent) Toast.makeText(this, R.string.ed_readonly, Toast.LENGTH_SHORT).show();
             return;
         }
         CodeEdit e = cur.edit;
         int a = Math.max(0, Math.min(e.getSelectionStart(), e.getSelectionEnd()));
         int b = Math.max(e.getSelectionStart(), e.getSelectionEnd());
-        boolean sel = b > a;
+        boolean sel = !silent && b > a;
         if (!sel) {
             a = 0;
             b = e.length();
@@ -2092,8 +2277,10 @@ public class EditorActivity extends Activity {
         String text = e.getText().subSequence(a, b).toString();
         String result;
         try {
-            result = json ? Formatters.formatJson(text) : Formatters.formatXml(text);
+            result = kind.equals("JSON") ? Formatters.formatJson(text)
+                    : kind.equals("XML") ? Formatters.formatXml(text) : Formatters.formatCss(text);
         } catch (Formatters.SyntaxError ex) {
+            if (silent) return;
             int line = Math.min(e.lineCount() - 1, e.lineOf(a) + ex.line - 1);
             int ls = e.lineStart(line);
             int col = ex.line == 1 ? a - ls + ex.column : ex.column;
@@ -2101,7 +2288,7 @@ public class EditorActivity extends Activity {
             e.requestFocus();
             e.setSelection(Math.max(ls, Math.min(lineEnd, ls + col - 1)));
             new AlertDialog.Builder(this)
-                    .setMessage(getString(R.string.ed_format_error, json ? "JSON" : "XML", ex.getMessage(), line + 1, col))
+                    .setMessage(getString(R.string.ed_format_error, kind, ex.getMessage(), line + 1, col))
                     .setPositiveButton(android.R.string.ok, null)
                     .show();
             return;
@@ -2324,6 +2511,7 @@ public class EditorActivity extends Activity {
                     e.length(), e.lineCount(), line + 1, col, b - a, selLines, ro));
         statusEol.setText(narrow() ? eolShort(cur.codec.lineEndLabel()) : cur.codec.lineEndLabel());
         statusEnc.setText(cur.codec.charsetLabel());
+        statusType.setText(typeLabel(extOf(effectiveName(cur))));
         e.setEolLabel(eolShort(cur.codec.lineEndLabel())); // Zeilenende-Markierung bei "Sonderzeichen anzeigen"
     }
 
@@ -2334,7 +2522,7 @@ public class EditorActivity extends Activity {
             M_FIND = 20, M_NEXT = 21, M_PREV = 22, M_GOTO = 23,
             M_DARK = 30, M_WRAP = 31, M_NUMBERS = 32, M_FONT = 36, M_CHAR_CODE = 14, M_SPECIAL = 37, M_EMOJI = 38, M_ALL_FILES = 51,
             M_LOGIN = 40, M_SYNC = 41, M_RENAME = 7, M_UPDATE = 50,
-            M_FIND_ALL = 24, M_JSON = 60, M_XML = 61, M_COMPARE = 62;
+            M_FIND_ALL = 24, M_JSON = 60, M_XML = 61, M_COMPARE = 62, M_CSS = 63;
 
     private void showMenu(View anchor, int which) {
         PopupMenu pm = new PopupMenu(this, anchor);
@@ -2494,6 +2682,7 @@ public class EditorActivity extends Activity {
     private void toolsItems(Menu m, int g) {
         add(m, g, M_JSON, R.string.ed_format_json, "Strg+Alt+J");
         add(m, g, M_XML, R.string.ed_format_xml, "Strg+Alt+X");
+        add(m, g, M_CSS, R.string.ed_format_css, "Strg+Alt+C");
         add(m, g, M_COMPARE, R.string.ed_compare, null);
     }
 
@@ -2589,8 +2778,9 @@ public class EditorActivity extends Activity {
             case M_PREV: find(false); break;
             case M_GOTO: gotoLine(); break;
             case M_FIND_ALL: findAll(); break;
-            case M_JSON: format(true); break;
-            case M_XML: format(false); break;
+            case M_JSON: format("JSON"); break;
+            case M_XML: format("XML"); break;
+            case M_CSS: format("CSS"); break;
             case M_COMPARE: {
                 Doc other = markedDoc();
                 if (other == null) Toast.makeText(this, R.string.ed_compare_hint, Toast.LENGTH_LONG).show();
@@ -2891,11 +3081,15 @@ public class EditorActivity extends Activity {
                         return true;
                     case KeyEvent.KEYCODE_J:
                         if (!e.isAltPressed()) break;
-                        format(true);
+                        format("JSON");
                         return true;
                     case KeyEvent.KEYCODE_X:
                         if (!e.isAltPressed()) break;
-                        format(false);
+                        format("XML");
+                        return true;
+                    case KeyEvent.KEYCODE_C:
+                        if (!e.isAltPressed()) break;
+                        format("CSS");
                         return true;
                     case KeyEvent.KEYCODE_G: gotoLine(); return true;
                     case KeyEvent.KEYCODE_8: if (!shift) break; command(M_SPECIAL); return true;

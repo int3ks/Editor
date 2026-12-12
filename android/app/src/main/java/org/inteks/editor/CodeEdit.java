@@ -9,7 +9,10 @@ import android.text.InputType;
 import android.text.Layout;
 import android.text.Spannable;
 import android.text.Spanned;
+import android.text.TextPaint;
+import android.text.style.CharacterStyle;
 import android.text.style.ReplacementSpan;
+import android.text.style.UpdateAppearance;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -25,6 +28,7 @@ import android.widget.OverScroller;
  * Textfeld des Editors: Festbreitenschrift, Zeilennummern-Spalte links (logische Zeilen, auch bei Umbruch),
  * Tab-Taste fügt ein Tabzeichen ein, meldet Cursorwechsel für die Statuszeile.
  * Eigene Scrollbars (immer sichtbar, mit Finger/Maus ziehbar) und Wisch-Schwung wie im Browser.
+ * Kommentare grau je nach Dateiendung (Comments.java), kurz nach dem Tippen neu berechnet.
  */
 public class CodeEdit extends EditText {
 
@@ -54,6 +58,11 @@ public class CodeEdit extends EditText {
     private final Paint wsPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint eolPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int changeStart = -1, changeEnd = -1;
+    // Kommentare grau: Stil nach Dateiendung, null = aus
+    private Comments.Style commentStyle;
+    private String commentName;
+    private static final int COMMENT_MAX = 2_000_000; // größere Texte nicht färben
+    private final Runnable commentRun = this::applyComments;
 
     // Scrollbars + Schwung. Bewusst ohne Initialisierer: TextView kann setHorizontallyScrolling schon im
     // Super-Konstruktor aufrufen, Feld-Initialisierer würden den Wert danach wieder überschreiben.
@@ -107,6 +116,7 @@ public class CodeEdit extends EditText {
             public void afterTextChanged(Editable s) {
                 recomputeLines();
                 if (changeStart >= 0 && (showSpecial || emojiCodes)) applyCodeSpans(changeStart, changeEnd);
+                if (commentStyle != null) scheduleComments(300);
                 changeStart = changeEnd = -1;
                 textVersion++;
                 stopFling();
@@ -138,6 +148,45 @@ public class CodeEdit extends EditText {
         emojiCodes = emoji;
         applyCodeSpans(0, length());
         invalidate();
+    }
+
+    /** Dateiname des Tabs: bestimmt, welche Kommentare grau werden (auch nach Umbenennen). */
+    void setFileName(String name) {
+        if (name == null ? commentName == null : name.equals(commentName)) return;
+        commentName = name;
+        Comments.Style st = Comments.forName(name);
+        if (st == commentStyle) return;
+        commentStyle = st;
+        scheduleComments(0);
+    }
+
+    private void scheduleComments(int delayMs) {
+        removeCallbacks(commentRun);
+        postDelayed(commentRun, delayMs);
+    }
+
+    /** Graue Kommentar-Spans neu setzen; nur geänderte Bereiche werden angefasst (große Dateien bleiben flüssig). */
+    private void applyComments() {
+        Editable t = getText();
+        if (t == null) return;
+        CommentSpan[] old = t.getSpans(0, t.length(), CommentSpan.class);
+        int[] r = commentStyle == null || t.length() > COMMENT_MAX ? new int[1] : Comments.scan(t, commentStyle);
+        java.util.HashMap<Long, CommentSpan> keep = new java.util.HashMap<>();
+        for (CommentSpan sp : old) keep.put(((long) t.getSpanStart(sp) << 32) | t.getSpanEnd(sp), sp);
+        for (int k = 1; k < r[0]; k += 2) {
+            if (r[k + 1] <= r[k]) continue;
+            long key = ((long) r[k] << 32) | r[k + 1];
+            if (keep.remove(key) == null) t.setSpan(new CommentSpan(), r[k], r[k + 1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        for (CommentSpan sp : keep.values()) t.removeSpan(sp);
+    }
+
+    /** Grau für Kommentare. Absichtlich kein ParcelableSpan: geht beim Kopieren nicht in die Zwischenablage mit. */
+    static final class CommentSpan extends CharacterStyle implements UpdateAppearance {
+        @Override
+        public void updateDrawState(TextPaint tp) {
+            tp.setColor(Comments.GRAY);
+        }
     }
 
     void setEolLabel(String label) {

@@ -68,6 +68,7 @@ namespace InteksEditor
         protected override void OnExit(ExitEventArgs e)
         {
             try { mutex?.ReleaseMutex(); } catch { }
+            Updater.RunPending();
             base.OnExit(e);
         }
     }

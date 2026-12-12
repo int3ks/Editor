@@ -207,18 +207,23 @@
             <MenuItem Header="_Tools">
                 <MenuItem Header="JSON formatieren" InputGestureText="Strg+Alt+J" Click="FormatJson_Click" />
                 <MenuItem Header="XML formatieren" InputGestureText="Strg+Alt+X" Click="FormatXml_Click" />
+                <MenuItem Header="CSS formatieren" InputGestureText="Strg+Alt+C" Click="FormatCss_Click" />
                 <Separator />
                 <MenuItem Header="Zwei Tabs vergleichen" Click="CompareMenu_Click" />
+                <Separator />
+                <MenuItem Header="Öffnen mit …" Click="FileAssoc_Click" />
             </MenuItem>
         </Menu>
 
-        <!-- Statusleiste; Zeilenende und Kodierung anklicken = umstellen (wie Notepad++) -->
+        <!-- Statusleiste; Dateityp, Zeilenende und Kodierung anklicken = umstellen (wie Notepad++) -->
         <DockPanel DockPanel.Dock="Bottom" Background="#FF007ACC" TextElement.Foreground="White"
                    TextElement.FontSize="12" TextElement.FontFamily="Segoe UI">
             <TextBlock x:Name="StatusEnc" DockPanel.Dock="Right" Padding="10,4" Cursor="Hand"
                        ToolTip="Kodierung ändern" MouseLeftButtonUp="StatusEnc_Click" />
             <TextBlock x:Name="StatusEol" DockPanel.Dock="Right" Padding="10,4" Cursor="Hand"
                        ToolTip="Zeilenende ändern" MouseLeftButtonUp="StatusEol_Click" />
+            <TextBlock x:Name="StatusType" DockPanel.Dock="Right" Padding="10,4" Cursor="Hand"
+                       ToolTip="Dateityp ändern" MouseLeftButtonUp="StatusType_Click" />
             <TextBlock x:Name="Status" Padding="10,4" TextTrimming="CharacterEllipsis" />
         </DockPanel>
 
@@ -239,7 +244,7 @@
         </Border>
 
         <Grid>
-            <ae:TextEditor x:Name="Ed" FontFamily="Consolas" FontSize="14" ShowLineNumbers="True"
+            <ae:TextEditor x:Name="Ed" FontFamily="Consolas" FontSize="14" ShowLineNumbers="False"
                            HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Visible" Padding="4,2,0,0">
                 <!-- AvalonEdit bringt kein eigenes Kontextmenü mit; deshalb hier das klassische Edit-Menü.
                      Hintergrund/Rahmen wie bei Tab- und Statusleisten-Menüs, sonst stünde dunkles Grau auf Weiß. -->

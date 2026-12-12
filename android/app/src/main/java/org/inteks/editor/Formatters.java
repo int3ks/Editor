@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * JSON/XML lesbar formatieren (4 Leerzeichen), wie Formatters.cs in der Windows-App.
+ * JSON/XML/CSS lesbar formatieren (4 Leerzeichen), wie Formatters.cs in der Windows-App.
  * JSON: eigener strenger Parser - Reihenfolge der Schlüssel, Zahlen und Escapes bleiben exakt.
  * Bei falscher Syntax SyntaxError mit Zeile/Spalte (ab 1, relativ zum übergebenen Text).
  */
@@ -366,5 +366,104 @@ final class Formatters {
             }
         }
         return b.toString();
+    }
+
+    // ---------------------------------------------------------------- CSS
+
+    /**
+     * CSS: eine Anweisung pro Zeile, Einrückung nach { }, "name: wert", Leerzeile zwischen Regeln. Kommentare und
+     * Strings bleiben unverändert; ; in Klammern (url(data:…;base64,…)) trennt nicht. Wie CssFormat in Formatters.cs.
+     */
+    static String formatCss(String s) throws SyntaxError {
+        final StringBuilder out = new StringBuilder();
+        final StringBuilder buf = new StringBuilder();
+        final int[] depth = {0};
+        final boolean[] blank = {false};
+        int parens = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '/' && i + 1 < s.length() && s.charAt(i + 1) == '*') {
+                int end = s.indexOf("*/", i + 2);
+                if (end < 0) throw cssErr(s, i, "Kommentar wird nicht geschlossen (*/ fehlt)");
+                String cm = s.substring(i, end + 2);
+                if (buf.toString().trim().isEmpty()) {
+                    buf.setLength(0);
+                    cssLine(out, depth[0], blank, cm);
+                } else buf.append(cm);
+                i = end + 1;
+            } else if (c == '"' || c == '\'') {
+                int j = i + 1;
+                while (j < s.length() && s.charAt(j) != c && s.charAt(j) != '\n') j += s.charAt(j) == '\\' ? 2 : 1;
+                if (j >= s.length() || s.charAt(j) != c) throw cssErr(s, i, "Text in Anführungszeichen wird nicht geschlossen");
+                buf.append(s, i, j + 1);
+                i = j;
+            } else if (c == '(') {
+                parens++;
+                buf.append(c);
+            } else if (c == ')') {
+                parens = Math.max(0, parens - 1);
+                buf.append(c);
+            } else if (c == ';' && parens == 0) {
+                buf.append(';');
+                cssFlush(out, buf, depth[0], blank, true);
+            } else if (c == '{') {
+                String sel = buf.toString().trim();
+                buf.setLength(0);
+                cssLine(out, depth[0], blank, sel.isEmpty() ? "{" : sel + " {");
+                depth[0]++;
+                parens = 0;
+            } else if (c == '}') {
+                if (depth[0] == 0) throw cssErr(s, i, "} ohne passende {");
+                cssFlush(out, buf, depth[0], blank, true);
+                depth[0]--;
+                cssLine(out, depth[0], blank, "}");
+                blank[0] = depth[0] == 0;
+                parens = 0;
+            } else if (Character.isWhitespace(c)) {
+                if (buf.length() > 0 && buf.charAt(buf.length() - 1) != ' ') buf.append(' ');
+            } else buf.append(c);
+        }
+        if (depth[0] > 0) throw cssErr(s, s.length(), "} fehlt am Ende");
+        cssFlush(out, buf, 0, blank, false);
+        return out.toString();
+    }
+
+    private static void cssLine(StringBuilder out, int depth, boolean[] blank, String t) {
+        if (blank[0] && out.length() > 0) out.append('\n');
+        blank[0] = false;
+        if (out.length() > 0) out.append('\n');
+        for (int k = 0; k < depth; k++) out.append("    ");
+        out.append(t);
+    }
+
+    private static void cssFlush(StringBuilder out, StringBuilder buf, int depth, boolean[] blank, boolean decl) {
+        String t = buf.toString().trim();
+        buf.setLength(0);
+        if (t.isEmpty()) return;
+        if (decl && depth > 0) t = cssDecl(t);
+        cssLine(out, depth, blank, t);
+    }
+
+    /** "color:red" -> "color: red" (erster Doppelpunkt außerhalb von Klammern/Strings). */
+    private static String cssDecl(String t) {
+        int p = 0;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c == '"' || c == '\'' || c == '/') return t;
+            if (c == '(') p++;
+            else if (c == ')') p--;
+            else if (c == ':' && p == 0) return t.substring(0, i).trim() + ": " + t.substring(i + 1).trim();
+        }
+        return t;
+    }
+
+    private static SyntaxError cssErr(String s, int pos, String msg) {
+        int line = 1, lineStart = 0;
+        for (int k = 0; k < Math.min(pos, s.length()); k++)
+            if (s.charAt(k) == '\n') {
+                line++;
+                lineStart = k + 1;
+            }
+        return new SyntaxError(msg, line, pos - lineStart + 1);
     }
 }

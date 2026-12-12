@@ -2,10 +2,29 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using ICSharpCode.AvalonEdit.Editing;
 using ICSharpCode.AvalonEdit.Rendering;
 
 namespace InteksEditor
 {
+    /// <summary>Zeilennummern auf grauem Streifen wie in der Android-App (grenzt das Fenster auch vor Weiß ab).</summary>
+    public class GutterMargin : LineNumberMargin
+    {
+        public Brush Back;
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            var s = base.MeasureOverride(availableSize);
+            return new Size(s.Width + 10, s.Height); // Luft links; Zahlen stehen rechtsbündig
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (Back != null) dc.DrawRectangle(Back, null, new Rect(RenderSize));
+            base.OnRender(dc);
+        }
+    }
+
     /// <summary>
     /// "Sonderzeichen anzeigen" / "Emoji als Code" wie in der Android-App: unsichtbare/exotische Zeichen und auf Wunsch
     /// Emoji erscheinen als Kästchen mit ihrem Code (U+200B). Nur Darstellung, der Text bleibt unverändert.

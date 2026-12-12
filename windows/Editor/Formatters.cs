@@ -213,4 +213,110 @@ namespace InteksEditor
             return doc.Declaration != null ? doc.Declaration + "\n" + sw : sw.ToString();
         }
     }
+
+    /// <summary>
+    /// CSS lesbar formatieren (4 Leerzeichen, wie Formatters.java): eine Anweisung pro Zeile, Einrückung nach { },
+    /// "name: wert", Leerzeile zwischen Regeln. Kommentare und Strings bleiben unverändert; ; in Klammern
+    /// (z. B. url(data:…;base64,…)) trennt nicht. Unpassende Klammern / offene Kommentare -> SyntaxError.
+    /// </summary>
+    public static class CssFormat
+    {
+        public static string Format(string s)
+        {
+            var out_ = new StringBuilder();
+            var buf = new StringBuilder();
+            int depth = 0, parens = 0;
+            bool blank = false;
+
+            void Line(string t)
+            {
+                if (blank && out_.Length > 0) out_.Append('\n');
+                blank = false;
+                if (out_.Length > 0) out_.Append('\n');
+                out_.Append(new string(' ', 4 * depth)).Append(t);
+            }
+            void Flush(bool decl)
+            {
+                string t = buf.ToString().Trim();
+                buf.Clear();
+                if (t.Length == 0) return;
+                if (decl && depth > 0) t = Decl(t);
+                Line(t);
+            }
+
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '/' && i + 1 < s.Length && s[i + 1] == '*')
+                {
+                    int end = s.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                    if (end < 0) throw Err(s, i, "Kommentar wird nicht geschlossen (*/ fehlt)");
+                    string cm = s.Substring(i, end + 2 - i);
+                    if (buf.ToString().Trim().Length == 0) { buf.Clear(); Line(cm); }
+                    else buf.Append(cm);
+                    i = end + 1;
+                }
+                else if (c == '"' || c == '\'')
+                {
+                    int j = i + 1;
+                    while (j < s.Length && s[j] != c && s[j] != '\n') j += s[j] == '\\' ? 2 : 1;
+                    if (j >= s.Length || s[j] != c) throw Err(s, i, "Text in Anführungszeichen wird nicht geschlossen");
+                    buf.Append(s, i, j + 1 - i);
+                    i = j;
+                }
+                else if (c == '(') { parens++; buf.Append(c); }
+                else if (c == ')') { parens = Math.Max(0, parens - 1); buf.Append(c); }
+                else if (c == ';' && parens == 0) { buf.Append(';'); Flush(true); }
+                else if (c == '{')
+                {
+                    string sel = buf.ToString().Trim();
+                    buf.Clear();
+                    Line(sel.Length == 0 ? "{" : sel + " {");
+                    depth++;
+                    parens = 0;
+                }
+                else if (c == '}')
+                {
+                    if (depth == 0) throw Err(s, i, "} ohne passende {");
+                    Flush(true);
+                    depth--;
+                    Line("}");
+                    blank = depth == 0;
+                    parens = 0;
+                }
+                else if (char.IsWhiteSpace(c))
+                {
+                    if (buf.Length > 0 && buf[buf.Length - 1] != ' ') buf.Append(' ');
+                }
+                else buf.Append(c);
+            }
+            if (depth > 0) throw Err(s, s.Length, "} fehlt am Ende");
+            Flush(false);
+            return out_.ToString();
+        }
+
+        /// <summary>"color:red" -> "color: red" (erster Doppelpunkt außerhalb von Klammern/Strings).</summary>
+        private static string Decl(string t)
+        {
+            int p = 0;
+            for (int i = 0; i < t.Length; i++)
+            {
+                char c = t[i];
+                if (c == '"' || c == '\'' || c == '/') return t; // Strings/Kommentare: lieber unverändert lassen
+                if (c == '(') p++;
+                else if (c == ')') p--;
+                else if (c == ':' && p == 0)
+                    return t.Substring(0, i).TrimEnd() + ": " + t.Substring(i + 1).TrimStart();
+            }
+            return t;
+        }
+
+        private static SyntaxError Err(string s, int pos, string msg)
+        {
+            int line = 1, lineStart = 0;
+            for (int k = 0; k < Math.Min(pos, s.Length); k++)
+                if (s[k] == '\n') { line++; lineStart = k + 1; }
+            return new SyntaxError(msg, line, pos - lineStart + 1);
+        }
+    }
 }

@@ -47,6 +47,14 @@
     <string name="ed_tabs_left">Weitere Tabs links</string>
     <string name="ed_tabs_right">Weitere Tabs rechts</string>
     <string name="ed_rename">Umbenennen…</string>
+    <string name="ed_type">Dateityp</string>
+    <string name="ed_type_other">Andere …</string>
+    <string name="ed_type_hint">Dateiendung (z. B. log, csv, py)</string>
+    <string name="ed_name_taken">„%1$s“ gibt es schon.</string>
+    <string name="ed_rename_on_save">Der Dateityp wurde geändert.\n\n„%1$s“ beim Speichern in „%2$s“ umbenennen?</string>
+    <string name="ed_rename_do">Umbenennen</string>
+    <string name="ed_rename_keep">Alten Namen behalten</string>
+    <string name="ed_rename_failed">„%1$s“: Umbenennen nicht möglich – bitte „Speichern unter“ verwenden.</string>
     <string name="ed_copy_saved">Kopie gespeichert: %1$s</string>
     <string name="ed_update_check">Nach Updates suchen</string>
     <string name="ed_update_none">Editor ist aktuell</string>
@@ -63,6 +71,7 @@
     <string name="ed_find_all_result">%1$s Treffer für „%2$s“ in %3$s</string>
     <string name="ed_format_json">JSON formatieren</string>
     <string name="ed_format_xml">XML formatieren</string>
+    <string name="ed_format_css">CSS formatieren</string>
     <string name="ed_format_error">%1$s ist nicht korrekt:\n\n%2$s\n\nZeile %3$d, Spalte %4$d</string>
     <string name="ed_compare">Zwei Tabs vergleichen</string>
     <string name="ed_compare_with">Vergleichen: %1$s ↔ %2$s</string>

@@ -47,6 +47,7 @@ namespace InteksEditor
             public Border Tab;
             public TextBlock Title;
             public bool Marked;          // mit Strg+Klick als zweiter Tab zum Vergleichen markiert
+            public string PendingExt;    // andere Dateien: neuer Dateityp, Umbenennen erst beim Speichern (mit Nachfrage)
         }
 
         private const int MaxBytes = 8 * 1024 * 1024;
@@ -64,6 +65,8 @@ namespace InteksEditor
         private bool special, emojiCodes;
         private readonly CodeGenerator codeGen = new CodeGenerator();
         private readonly EolRenderer eolRenderer = new EolRenderer();
+        private readonly GutterMargin gutter = new GutterMargin();
+        private readonly Border gutterGap = new Border { Width = 6 }; // Abstand Zahlen -> Text
 
         public MainWindow()
         {
@@ -109,6 +112,7 @@ namespace InteksEditor
             Ed.TextArea.TextView.BackgroundRenderers.Add(eolRenderer);
             SourceInitialized += (s, e) => DarkTitleBar();
             StateChanged += (s, e) => SyncMaxGlyph();
+            Loaded += (s, e) => Updater.CheckOnStart(this);
         }
 
         // ---------------------------------------------------------------- Notizordner
@@ -330,11 +334,18 @@ namespace InteksEditor
             ScheduleState();
         }
 
+        /// <summary>Name mit gewähltem, noch nicht gespeichertem Dateityp (für Färbung, Statusleiste, Speichern unter).</summary>
+        private static string EffectiveName(Doc d) =>
+            d.PendingExt == null ? d.Name : System.IO.Path.GetFileNameWithoutExtension(d.Name) + d.PendingExt;
+
         private static string DisplayName(Doc d) =>
             d.Note && d.Name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ? d.Name.Substring(0, d.Name.Length - 4) : d.Name;
 
         private void RefreshTabs()
         {
+            // Kommentare grau je nach Dateiendung (auch nach Umbenennen / Speichern unter)
+            var hl = cur != null && Ed.Document == cur.Document ? Comments.For(EffectiveName(cur)) : null;
+            if (Ed.SyntaxHighlighting != hl) Ed.SyntaxHighlighting = hl;
             var active = new SolidColorBrush(Color.FromRgb(0x5A, 0x5A, 0x61));   // aktueller Tab hell
             var inactive = new SolidColorBrush(Color.FromRgb(0x2D, 0x2D, 0x30)); // die anderen dunkel
             var marked = new SolidColorBrush(Color.FromRgb(0x3A, 0x4A, 0x5E));
@@ -475,9 +486,33 @@ namespace InteksEditor
         {
             if (d.Note) { AutosaveNotes(); return true; }
             if (d.Path == null) return SaveAs(d);
+            string target = d.Path;
+            if (d.PendingExt != null)
+            {
+                string newName = EffectiveName(d);
+                int r = InputBox.Choice(this, "Speichern",
+                    $"Der Dateityp wurde geändert.\n\n„{d.Name}“ beim Speichern in „{newName}“ umbenennen?",
+                    "Umbenennen", "Alten Namen behalten", "Abbrechen");
+                if (r != 0 && r != 1) return false;
+                if (r == 1) { d.PendingExt = null; RefreshTabs(); UpdateStatus(); }
+                else
+                {
+                    target = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(d.Path), newName);
+                    if (File.Exists(target) && InputBox.Choice(this, "Speichern", $"„{newName}“ gibt es dort schon.\n\nÜberschreiben?",
+                            "Abbrechen", "Überschreiben") != 1) return false;
+                }
+            }
             try
             {
-                File.WriteAllBytes(d.Path, d.Codec.Encode(d.Document.Text));
+                File.WriteAllBytes(target, d.Codec.Encode(d.Document.Text));
+                if (target != d.Path)
+                {
+                    try { File.Delete(d.Path); } catch { } // umbenannt: alte Datei weg
+                    d.Path = target;
+                    d.Name = System.IO.Path.GetFileName(target);
+                    d.PendingExt = null;
+                    UpdateStatus();
+                }
                 Stamp(d);
                 d.Dirty = false;
                 RefreshTabs();
@@ -495,7 +530,7 @@ namespace InteksEditor
         {
             var dlg = new SaveFileDialog
             {
-                FileName = d.Note ? DisplayName(d) + ".txt" : d.Name,
+                FileName = EffectiveName(d),
                 Filter = "Alle Dateien (*.*)|*.*|Textdateien (*.txt)|*.txt"
             };
             if (d.Path != null && !d.Note) dlg.InitialDirectory = System.IO.Path.GetDirectoryName(d.Path);
@@ -506,6 +541,8 @@ namespace InteksEditor
                 if (d.Note) return true; // Notiz bleibt Notiz - nur eine Kopie abgelegt
                 d.Path = dlg.FileName;
                 d.Name = System.IO.Path.GetFileName(dlg.FileName);
+                d.PendingExt = null;
+                UpdateStatus();
                 Stamp(d);
                 d.Dirty = false;
                 RefreshTabs();
@@ -634,7 +671,13 @@ namespace InteksEditor
             if (string.IsNullOrWhiteSpace(n)) return;
             n = Regex.Replace(n.Trim(), @"[\\/:*?""<>|]", "_");
             if (!System.IO.Path.HasExtension(n)) n += ".txt";
-            if (string.Equals(n, d.Name, StringComparison.OrdinalIgnoreCase) || NameTaken(n)) return;
+            RenameNote(d, n);
+        }
+
+        private bool RenameNote(Doc d, string n)
+        {
+            if (string.Equals(n, d.Name, StringComparison.OrdinalIgnoreCase)) return true;
+            if (NameTaken(n)) { MessageBox.Show(this, $"„{n}“ gibt es schon.", "Editor"); return false; }
             string oldPath = System.IO.Path.Combine(notesDir, d.Name), newPath = System.IO.Path.Combine(notesDir, n);
             try
             {
@@ -642,28 +685,32 @@ namespace InteksEditor
                 d.Name = n;
                 d.Path = newPath;
                 RefreshTabs();
+                UpdateStatus();
                 ScheduleState();
+                return true;
             }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Editor"); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Editor"); return false; }
         }
 
         // ---------------------------------------------------------------- Tools: JSON / XML formatieren
 
-        /// <summary>Markierung (sonst ganzen Tab) formatieren; rückgängig mit Strg+Z. Bei Syntaxfehler Cursor an die Stelle.</summary>
-        private void Format(bool json)
+        /// <summary>Markierung (sonst ganzen Tab) formatieren; rückgängig mit Strg+Z. Bei Syntaxfehler Cursor an die Stelle.
+        /// kind = "JSON", "XML" oder "CSS". silent: ganzer Tab, bei Fehlern still nichts tun (Dateityp gewechselt).</summary>
+        private void Format(string kind, bool silent = false)
         {
             if (cur == null) return;
-            bool sel = Ed.SelectionLength > 0;
+            bool sel = !silent && Ed.SelectionLength > 0;
             int start = sel ? Ed.SelectionStart : 0;
             int len = sel ? Ed.SelectionLength : cur.Document.TextLength;
             string text = cur.Document.GetText(start, len);
             string result;
             try
             {
-                result = json ? JsonFormat.Format(text) : XmlFormat.Format(text);
+                result = kind == "JSON" ? JsonFormat.Format(text) : kind == "XML" ? XmlFormat.Format(text) : CssFormat.Format(text);
             }
             catch (SyntaxError ex)
             {
+                if (silent) return;
                 int line = Math.Min(cur.Document.LineCount, cur.Document.GetLineByOffset(start).LineNumber + ex.Line - 1);
                 var dl = cur.Document.GetLineByNumber(line);
                 int col = ex.Line == 1 ? start - dl.Offset + ex.Column : ex.Column;
@@ -671,7 +718,7 @@ namespace InteksEditor
                     Ed.Select(Math.Min(dl.EndOffset, dl.Offset + Math.Max(0, col - 1)), 0);
                     Ed.ScrollToLine(line);
                 }
-                MessageBox.Show(this, $"{(json ? "JSON" : "XML")} ist nicht korrekt:\n\n{ex.Message}\n\nZeile {line}, Spalte {col}",
+                MessageBox.Show(this, $"{kind} ist nicht korrekt:\n\n{ex.Message}\n\nZeile {line}, Spalte {col}",
                     "Editor", MessageBoxButton.OK, MessageBoxImage.Warning);
                 Ed.Focus();
                 return;
@@ -683,8 +730,10 @@ namespace InteksEditor
             Ed.Focus();
         }
 
-        private void FormatJson_Click(object s, RoutedEventArgs e) => Format(true);
-        private void FormatXml_Click(object s, RoutedEventArgs e) => Format(false);
+        private void FormatJson_Click(object s, RoutedEventArgs e) => Format("JSON");
+        private void FormatXml_Click(object s, RoutedEventArgs e) => Format("XML");
+        private void FormatCss_Click(object s, RoutedEventArgs e) => Format("CSS");
+        private void FileAssoc_Click(object s, RoutedEventArgs e) => FileAssoc.ShowDialog(this);
 
         // ---------------------------------------------------------------- Alle suchen (aktueller Tab)
 
@@ -834,6 +883,7 @@ namespace InteksEditor
                           $"Col : {Ed.TextArea.Caret.Column}    Sel : {selLen} | {selLines}";
             StatusEol.Text = cur.Codec.LineEndLabel;
             StatusEnc.Text = cur.Codec.CharsetLabel;
+            StatusType.Text = TypeLabel(System.IO.Path.GetExtension(EffectiveName(cur)));
             string eol = cur.Codec.LineEnd == TextCodec.CRLF ? "CRLF" : cur.Codec.LineEnd == TextCodec.LF ? "LF" : "CR";
             if (eolRenderer.Label != eol) { eolRenderer.Label = eol; if (special) Ed.TextArea.TextView.InvalidateLayer(ICSharpCode.AvalonEdit.Rendering.KnownLayer.Background); }
         }
@@ -845,13 +895,19 @@ namespace InteksEditor
             Color fg = dark ? Color.FromRgb(0xDC, 0xDC, 0xDC) : Colors.Black;
             Ed.Background = new SolidColorBrush(bg);
             Ed.Foreground = new SolidColorBrush(fg);
-            Ed.LineNumbersForeground = new SolidColorBrush(dark ? Color.FromRgb(0x85, 0x85, 0x85) : Color.FromRgb(0x80, 0x80, 0x80));
             Ed.TextArea.SelectionBrush = new SolidColorBrush(dark ? Color.FromRgb(0x26, 0x4F, 0x78) : Color.FromRgb(0xC0, 0xDC, 0xF3));
             Ed.TextArea.SelectionForeground = null;
             Ed.TextArea.SelectionBorder = null;
             Ed.TextArea.Caret.CaretBrush = new SolidColorBrush(fg);
             Ed.WordWrap = wrap;
-            Ed.ShowLineNumbers = numbers;
+            // Zeilennummern: eigener grauer Streifen (Farben wie Android)
+            gutter.Back = new SolidColorBrush(dark ? Color.FromRgb(0x25, 0x25, 0x26) : Color.FromRgb(0xE4, 0xE4, 0xE4));
+            gutter.SetValue(Control.ForegroundProperty, new SolidColorBrush(dark ? Color.FromRgb(0x85, 0x85, 0x85) : Color.FromRgb(0x80, 0x80, 0x80)));
+            var margins = Ed.TextArea.LeftMargins;
+            if (numbers && !margins.Contains(gutter)) { margins.Insert(0, gutter); margins.Insert(1, gutterGap); }
+            if (!numbers) { margins.Remove(gutter); margins.Remove(gutterGap); }
+            gutter.InvalidateVisual();
+            Ed.Padding = new Thickness(numbers ? 0 : 4, 2, 0, 0);
             Ed.FontSize = fontSize;
             Ed.FontFamily = new FontFamily(fontFamily);
             // Sonderzeichen: Leerzeichen ·, Tab → (AvalonEdit), Zeilenende + Codes (Special.cs)
@@ -1032,8 +1088,9 @@ namespace InteksEditor
                     case Key.E: if (!shift) break; Emoji_Click(null, null); e.Handled = true; return;
                     case Key.U: if (!shift) break; CharCode_Click(null, null); e.Handled = true; return;
                     case Key.F: if (shift) { FindAll(); e.Handled = true; return; } break;
-                    case Key.J: if (alt) { Format(true); e.Handled = true; return; } break;
-                    case Key.X: if (alt) { Format(false); e.Handled = true; return; } break;
+                    case Key.J: if (alt) { Format("JSON"); e.Handled = true; return; } break;
+                    case Key.C: if (alt) { Format("CSS"); e.Handled = true; return; } break;
+                    case Key.X: if (alt) { Format("XML"); e.Handled = true; return; } break;
                     case Key.Tab:
                     case Key.PageDown:
                     case Key.PageUp:
@@ -1239,8 +1296,7 @@ namespace InteksEditor
         private void Close_Click(object s, RoutedEventArgs e) { if (cur != null) CloseDoc(cur); }
         private void Exit_Click(object s, RoutedEventArgs e) => Close();
         private void OpenNotesFolder_Click(object s, RoutedEventArgs e) => Process.Start(new ProcessStartInfo("explorer.exe", $"\"{notesDir}\""));
-        private void Update_Click(object s, RoutedEventArgs e) =>
-            Process.Start(new ProcessStartInfo("https://github.com/int3ks/editor/releases") { UseShellExecute = true });
+        private void Update_Click(object s, RoutedEventArgs e) => _ = Updater.Check(this, true);
         private void Undo_Click(object s, RoutedEventArgs e) => Ed.Undo();
         private void Redo_Click(object s, RoutedEventArgs e) => Ed.Redo();
         private void SelectAll_Click(object s, RoutedEventArgs e) => Ed.SelectAll();
@@ -1310,6 +1366,68 @@ namespace InteksEditor
                 PlacementTarget = target, Placement = System.Windows.Controls.Primitives.PlacementMode.Top
             };
             return menu;
+        }
+
+        // ---------------------------------------------------------------- Dateityp (Statusleiste)
+
+        private static readonly (string Label, string Ext)[] FileTypes =
+        {
+            ("Text", ".txt"), ("JSON", ".json"), ("XML", ".xml"), ("CSS", ".css"), ("YAML", ".yaml"), ("Markdown", ".md"),
+            ("INI", ".ini"), ("SQL", ".sql"), ("C#", ".cs"), ("Java", ".java"), ("JavaScript", ".js"),
+            ("PowerShell", ".ps1"), ("Batch", ".bat"),
+        };
+
+        private static string TypeLabel(string ext)
+        {
+            if (string.IsNullOrEmpty(ext)) return "Text";
+            if (ext.Equals(".yml", StringComparison.OrdinalIgnoreCase)) return "YAML";
+            foreach (var t in FileTypes) if (t.Ext.Equals(ext, StringComparison.OrdinalIgnoreCase)) return t.Label;
+            return ext.TrimStart('.').ToUpperInvariant();
+        }
+
+        private void StatusType_Click(object s, MouseButtonEventArgs e)
+        {
+            if (cur == null) return;
+            var menu = FormatMenu(StatusType);
+            string curExt = System.IO.Path.GetExtension(EffectiveName(cur));
+            bool known = false;
+            foreach (var t in FileTypes)
+            {
+                bool on = t.Ext.Equals(curExt, StringComparison.OrdinalIgnoreCase);
+                known |= on;
+                var mi = new MenuItem { Header = t.Label, IsCheckable = true, IsChecked = on, InputGestureText = t.Ext };
+                string ext = t.Ext;
+                mi.Click += (o, a) => SetType(cur, ext);
+                menu.Items.Add(mi);
+            }
+            menu.Items.Add(new Separator());
+            var other = new MenuItem { Header = "Andere …", IsCheckable = true, IsChecked = !known, InputGestureText = known ? "" : curExt };
+            other.Click += (o, a) =>
+            {
+                string x = InputBox.Show(this, "Dateityp", "Dateiendung (z. B. log, csv, py):", curExt.TrimStart('.'));
+                if (string.IsNullOrWhiteSpace(x)) return;
+                x = Regex.Replace(x.Trim().TrimStart('.'), @"[\\/:*?""<>|\s.]", "");
+                if (x.Length > 0) SetType(cur, "." + x.ToLowerInvariant());
+            };
+            menu.Items.Add(other);
+            menu.IsOpen = true;
+        }
+
+        /// <summary>Dateityp wechseln: Notiz wird sofort umbenannt, andere Dateien erst beim Speichern (mit Nachfrage).
+        /// Färbung passt sich an; JSON/XML/CSS wird einmal formatiert, wenn der Text gültig ist (Strg+Z = zurück).</summary>
+        private void SetType(Doc d, string ext)
+        {
+            if (d == null) return;
+            if (ext.Equals(System.IO.Path.GetExtension(EffectiveName(d)), StringComparison.OrdinalIgnoreCase)) return;
+            string newName = System.IO.Path.GetFileNameWithoutExtension(d.Name) + ext;
+            if (d.Note) { if (!RenameNote(d, newName)) return; }
+            else if (d.Path == null) d.Name = newName;
+            else d.PendingExt = ext.Equals(System.IO.Path.GetExtension(d.Name), StringComparison.OrdinalIgnoreCase) ? null : ext;
+            RefreshTabs();
+            UpdateStatus();
+            ScheduleState();
+            string kind = ext.ToLowerInvariant() switch { ".json" => "JSON", ".xml" => "XML", ".css" => "CSS", _ => null };
+            if (kind != null && d == cur) Format(kind, true);
         }
 
         private void StatusEol_Click(object s, MouseButtonEventArgs e)
