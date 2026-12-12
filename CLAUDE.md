@@ -2,12 +2,12 @@
 
 Notiz-/Texteditor von Tom im Notepad++-Stil, ersetzt Notepad++. Öffentliches Repo, zwei Apps mit gleichem Look:
 `android/` (Java, Paket/App-ID `org.inteks.editor`, targetSdk 34) und `windows/Editor/` (.NET 8 WPF + AvalonEdit).
-Nutzer: Tom (deutsch, auf Augenhöhe).
 
 ## Token sparen / Arbeitsweise
 
-- CLAUDE.md kurz halten; Details nach `docs/` und nur bei Bedarf lesen. Token-intensive Aktionen vorher fragen.
-- Erst Brainstorming, Tom sagt, wann gebaut wird. Direkt auf master; Commits ausführlich beschreiben.
+- Tom: Deutsch, auf Augenhöhe; erst Brainstorming, er sagt, wann gebaut wird; Token sparen (teure Aktionen vorher
+  fragen, gezielt lesen, Tests nur nach größeren Umbauten); Builds nicht abwarten. Details nach `docs/`.
+- Direkt auf master; Commits ausführlich beschreiben.
 - Öffentlich: **nie Schlüssel, Passwörter oder Tokens einchecken** (Signatur nur über Secrets
   `ANDROID_KEYSTORE_BASE64`/`ANDROID_KEYSTORE_PASSWORD`, Zertifikat-SHA-256 steht im Workflow).
 
