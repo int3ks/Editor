@@ -212,6 +212,8 @@
                 <MenuItem Header="Zwei Tabs vergleichen" Click="CompareMenu_Click" />
                 <Separator />
                 <MenuItem Header="Öffnen mit …" Click="FileAssoc_Click" />
+                <Separator />
+                <MenuItem Header="Über Editor …" Click="About_Click" />
             </MenuItem>
         </Menu>
 

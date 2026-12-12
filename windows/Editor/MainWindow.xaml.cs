@@ -735,6 +735,15 @@ namespace InteksEditor
         private void FormatCss_Click(object s, RoutedEventArgs e) => Format("CSS");
         private void FileAssoc_Click(object s, RoutedEventArgs e) => FileAssoc.ShowDialog(this);
 
+        private void About_Click(object s, RoutedEventArgs e)
+        {
+            string version = Updater.Mine == 0 ? "Entwicklerversion (lokal gebaut)" : "Version 1." + Updater.Mine;
+            if (InputBox.Choice(this, "Über Editor",
+                    $"Editor\n{version}\n\nGebaut von Tom Leppkes.\n\ngithub.com/int3ks/editor",
+                    "OK", "Auf GitHub öffnen") == 1)
+                Process.Start(new ProcessStartInfo("https://github.com/int3ks/editor") { UseShellExecute = true });
+        }
+
         // ---------------------------------------------------------------- Alle suchen (aktueller Tab)
 
         private string lastFindAll = "";
