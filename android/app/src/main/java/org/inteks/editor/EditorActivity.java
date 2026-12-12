@@ -97,9 +97,9 @@ public class EditorActivity extends Activity {
     private LinearLayout menuBar, tabBar, findBar;
     private HorizontalScrollView tabScroll;
     private TextView tabLeft, tabRight; // Pfeile: links/rechts liegen noch verborgene Tabs
-    // Tab ziehen (umsortieren): Maus = drücken + ziehen, Finger = lange drücken + ziehen
+    // Tab ziehen (umsortieren): lange drücken + ziehen (Finger und Maus)
     private Doc dragDoc;
-    private boolean dragging, dragMoved, dragMouse;
+    private boolean dragging, dragMoved;
     private float dragDownX, dragRawX, dragGrab, dragLeft;
     private TextView jumpEnd, jumpTop, statusEol, statusEnc;
     /** Sprungknöpfe ↑/↓ nach Finger-Scrollen für ein paar Sekunden zeigen. */
@@ -577,9 +577,9 @@ public class EditorActivity extends Activity {
         });
         d.tabTitle.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View v) {
-                if (dragging) return true; // Maus zieht schon
-                if (dragDoc == d && !dragMouse) {
-                    startTabDrag(d, v); // Finger: Tab anheben; loslassen ohne Ziehen -> Tab-Menü
+                if (dragging) return true;
+                if (dragDoc == d) {
+                    startTabDrag(d, v); // Tab anheben; loslassen ohne Ziehen -> Tab-Menü
                     return true;
                 }
                 tabMenu(d);
@@ -720,14 +720,14 @@ public class EditorActivity extends Activity {
         }
     }
 
-    /** Tabs umsortieren: Maus = drücken und ziehen; Finger = lange drücken, dann ziehen (sonst scrollt die Leiste). */
+    /** Tabs umsortieren: lange drücken, dann ziehen (Finger und Maus). Ohne Langdruck scrollt die Leiste. */
     private boolean tabDrag(Doc d, View v, MotionEvent e) {
         float x = e.getRawX();
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                dragMouse = e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE;
-                // Maus nur mit der linken Taste ziehen (rechts = Tab-Menü)
-                dragDoc = !dragMouse || (e.getButtonState() & MotionEvent.BUTTON_PRIMARY) != 0 ? d : null;
+                // rechte/mittlere Maustaste zieht nicht (Tab-Menü bzw. schließen)
+                dragDoc = (e.getButtonState() & (MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_TERTIARY)) != 0
+                        ? null : d;
                 dragging = false;
                 dragMoved = false;
                 dragDownX = dragRawX = x;
@@ -735,11 +735,7 @@ public class EditorActivity extends Activity {
             case MotionEvent.ACTION_MOVE:
                 if (dragDoc != d) return false;
                 boolean beyond = Math.abs(x - dragDownX) >= android.view.ViewConfiguration.get(this).getScaledTouchSlop();
-                if (!dragging) {
-                    if (!dragMouse || !beyond) return false;
-                    v.cancelLongPress();
-                    startTabDrag(d, v);
-                }
+                if (!dragging) return false; // noch nicht angehoben -> Leiste scrollen
                 if (beyond) dragMoved = true;
                 dragRawX = x;
                 if (dragMoved) moveTabDrag(d);
@@ -749,7 +745,7 @@ public class EditorActivity extends Activity {
                 if (dragDoc != d) return false;
                 dragDoc = null;
                 if (!dragging) return false;
-                boolean menu = e.getActionMasked() == MotionEvent.ACTION_UP && !dragMouse && !dragMoved;
+                boolean menu = e.getActionMasked() == MotionEvent.ACTION_UP && !dragMoved;
                 endTabDrag(d);
                 v.setPressed(false);
                 if (menu) tabMenu(d);
