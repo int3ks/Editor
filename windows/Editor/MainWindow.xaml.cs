@@ -275,6 +275,9 @@ namespace InteksEditor
             };
             tab.MouseLeftButtonUp += (s, e) =>
             {
+                bool wasDrag = dragging && dragDoc == d;
+                dragDoc = null;
+                if (wasDrag) { e.Handled = true; tab.ReleaseMouseCapture(); return; } // gezogen: kein Klick
                 if (e.OriginalSource == close) return;
                 if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control) && d != cur) { d.Marked = !d.Marked; RefreshTabs(); }
                 else Select(d);
@@ -282,7 +285,16 @@ namespace InteksEditor
             tab.MouseRightButtonUp += (s, e) => { e.Handled = true; TabMenu(d); };
             close.MouseLeftButtonUp += (s, e) => { e.Handled = true; CloseDoc(d); };
             tab.MouseDown += (s, e) => { if (e.ChangedButton == MouseButton.Middle) { e.Handled = true; CloseDoc(d); } };
-            tab.MouseLeftButtonDown += (s, e) => e.Handled = true; // kein Doppelklick-"Neu" auf Tabs
+            tab.MouseLeftButtonDown += (s, e) =>
+            {
+                e.Handled = true; // kein Doppelklick-"Neu" auf Tabs
+                if (e.OriginalSource == close) return;
+                dragDoc = d; // Ziehen beginnt erst nach ein paar Pixeln (TabDragMove)
+                dragging = false;
+                dragStart = e.GetPosition(TabPanel).X;
+            };
+            tab.MouseMove += (s, e) => TabDragMove(d, e);
+            tab.LostMouseCapture += (s, e) => EndTabDrag(d);
             d.Tab = tab;
             d.Title = title;
             int pos = index < 0 || index > docs.Count ? docs.Count : index;
@@ -1082,6 +1094,116 @@ namespace InteksEditor
             WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
 
         private void CloseWin_Click(object s, RoutedEventArgs e) => Close();
+
+        // ---------------------------------------------------------------- Tabs: Pfeile und Umsortieren
+
+        private Doc dragDoc;
+        private bool dragging;
+        private double dragStart, dragGrab;
+        private DispatcherTimer dragTimer;
+
+        private void TabScroll_Changed(object sender, ScrollChangedEventArgs e)
+        {
+            TabLeft.Visibility = TabScroll.HorizontalOffset > 0.5 ? Visibility.Visible : Visibility.Collapsed;
+            TabRight.Visibility = TabScroll.HorizontalOffset + TabScroll.ViewportWidth < TabScroll.ExtentWidth - 0.5
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void TabLeft_Click(object s, RoutedEventArgs e) => ScrollTabs(-1);
+        private void TabRight_Click(object s, RoutedEventArgs e) => ScrollTabs(1);
+
+        private static double TabLeftX(UIElement t) => VisualTreeHelper.GetOffset(t).X; // ohne Verschiebung beim Ziehen
+
+        /// <summary>Pfeil: der erste (teilweise) verborgene Tab und zwei weitere werden sichtbar.</summary>
+        private void ScrollTabs(int dir)
+        {
+            var tabs = TabPanel.Children.Cast<FrameworkElement>().ToList();
+            if (tabs.Count == 0) return;
+            double x = TabScroll.HorizontalOffset, w = TabScroll.ViewportWidth;
+            if (dir > 0)
+            {
+                int i = 0;
+                while (i < tabs.Count && TabLeftX(tabs[i]) + tabs[i].ActualWidth <= x + w + 0.5) i++;
+                var t = tabs[Math.Min(tabs.Count - 1, i + 2)];
+                TabScroll.ScrollToHorizontalOffset(TabLeftX(t) + t.ActualWidth + t.Margin.Right - w);
+            }
+            else
+            {
+                int i = tabs.Count - 1;
+                while (i >= 0 && TabLeftX(tabs[i]) >= x - 0.5) i--;
+                TabScroll.ScrollToHorizontalOffset(TabLeftX(tabs[Math.Max(0, i - 2)]));
+            }
+        }
+
+        /// <summary>Tab mit gedrückter Maus (oder Finger) ziehen = Reihenfolge ändern.</summary>
+        private void TabDragMove(Doc d, MouseEventArgs e)
+        {
+            if (dragDoc != d || e.LeftButton != MouseButtonState.Pressed) return;
+            double x = e.GetPosition(TabPanel).X;
+            if (!dragging)
+            {
+                if (Math.Abs(x - dragStart) < SystemParameters.MinimumHorizontalDragDistance) return;
+                dragging = true;
+                dragGrab = dragStart - TabLeftX(d.Tab);
+                d.Tab.CaptureMouse(); // erst jetzt, damit Klicks auf Tab und ✕ normal bleiben
+                Panel.SetZIndex(d.Tab, 1);
+                d.Tab.Opacity = 0.85;
+                d.Tab.RenderTransform = new TranslateTransform();
+                if (dragTimer == null)
+                {
+                    // am Rand der Leiste weiterscrollen, solange der Tab dort gehalten wird
+                    dragTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+                    dragTimer.Tick += (s, a) =>
+                    {
+                        if (!dragging || dragDoc == null) { dragTimer.Stop(); return; }
+                        double vx = Mouse.GetPosition(TabScroll).X;
+                        double step = vx < 28 ? -14 : vx > TabScroll.ActualWidth - 28 ? 14 : 0;
+                        if (step == 0) return;
+                        TabScroll.ScrollToHorizontalOffset(TabScroll.HorizontalOffset + step);
+                        TabScroll.UpdateLayout();
+                        DragTabTo(dragDoc, Mouse.GetPosition(TabPanel).X);
+                    };
+                }
+                dragTimer.Start();
+            }
+            DragTabTo(d, x);
+        }
+
+        private void DragTabTo(Doc d, double x)
+        {
+            double width = d.Tab.ActualWidth;
+            double left = Math.Max(0, Math.Min(TabPanel.ActualWidth - width, x - dragGrab));
+            double center = left + width / 2;
+            double Mid(Doc o) => TabLeftX(o.Tab) + o.Tab.ActualWidth / 2;
+            int i = docs.IndexOf(d);
+            bool moved = false;
+            // Nachbarn tauschen, sobald die Mitte des gezogenen Tabs über ihre Mitte kommt
+            while (i + 1 < docs.Count && center > Mid(docs[i + 1])) { SwapTabs(i, i + 1); i++; moved = true; }
+            while (i > 0 && center < Mid(docs[i - 1])) { SwapTabs(i - 1, i); i--; moved = true; }
+            if (moved) TabPanel.UpdateLayout();
+            if (d.Tab.RenderTransform is TranslateTransform tt) tt.X = left - TabLeftX(d.Tab);
+        }
+
+        /// <summary>Tabs a und b (= a+1) tauschen. Bewegt wird immer der Nachbar – der gezogene Tab behält die Maus.</summary>
+        private void SwapTabs(int a, int b)
+        {
+            Doc da = docs[a], db = docs[b];
+            docs[a] = db;
+            docs[b] = da;
+            if (da == dragDoc) { TabPanel.Children.Remove(db.Tab); TabPanel.Children.Insert(a, db.Tab); }
+            else { TabPanel.Children.Remove(da.Tab); TabPanel.Children.Insert(b, da.Tab); }
+        }
+
+        private void EndTabDrag(Doc d)
+        {
+            if (!dragging) return;
+            dragging = false;
+            dragTimer?.Stop();
+            d.Tab.RenderTransform = Transform.Identity;
+            Panel.SetZIndex(d.Tab, 0);
+            d.Tab.Opacity = 1;
+            ScheduleState(); // neue Reihenfolge merken
+        }
 
         private void TabScroll_Wheel(object sender, MouseWheelEventArgs e)
         {

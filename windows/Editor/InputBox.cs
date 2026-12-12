@@ -27,6 +27,12 @@ namespace InteksEditor
             var ok = new Button { Content = "OK", IsDefault = true, Width = 80, Margin = new Thickness(0, 0, 8, 0) };
             var cancel = new Button { Content = "Abbrechen", IsCancel = true, Width = 80 };
             ok.Click += (s, e) => w.DialogResult = true;
+            // Enter = übernehmen, Esc = abbrechen – direkt im Feld, unabhängig vom Standardknopf
+            box.PreviewKeyDown += (s, e) =>
+            {
+                if (e.Key == System.Windows.Input.Key.Enter) { e.Handled = true; w.DialogResult = true; }
+                else if (e.Key == System.Windows.Input.Key.Escape) { e.Handled = true; w.DialogResult = false; }
+            };
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             buttons.Children.Add(ok);
             buttons.Children.Add(cancel);

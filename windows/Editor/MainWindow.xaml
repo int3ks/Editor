@@ -153,8 +153,13 @@
                     <Button x:Name="BtnClose" Style="{StaticResource CapBtn}" Content="&#xE8BB;" Tag="#FFE81123"
                             ToolTip="Schließen" Click="CloseWin_Click" />
                 </StackPanel>
+                <!-- Pfeile nur sichtbar, wenn auf der Seite Tabs verborgen sind; Klick scrollt 2-3 Tabs weiter -->
+                <Button x:Name="TabLeft" DockPanel.Dock="Left" Style="{StaticResource CapBtn}" Width="28" Content="&#xE76B;"
+                        ToolTip="Weitere Tabs links" Visibility="Collapsed" Click="TabLeft_Click" />
+                <Button x:Name="TabRight" DockPanel.Dock="Right" Style="{StaticResource CapBtn}" Width="28" Content="&#xE76C;"
+                        ToolTip="Weitere Tabs rechts" Visibility="Collapsed" Click="TabRight_Click" />
                 <ScrollViewer x:Name="TabScroll" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
-                              PreviewMouseWheel="TabScroll_Wheel">
+                              PreviewMouseWheel="TabScroll_Wheel" ScrollChanged="TabScroll_Changed">
                     <Grid x:Name="TabArea" Background="Transparent" MouseLeftButtonDown="TabArea_MouseDown">
                         <StackPanel x:Name="TabPanel" Orientation="Horizontal" HorizontalAlignment="Left" />
                     </Grid>

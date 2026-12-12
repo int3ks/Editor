@@ -44,6 +44,8 @@
     <string name="ed_sync_failed">OneDrive sync failed: %1$s</string>
     <string name="ed_sync_now">Sync now</string>
     <string name="ed_conflict">“%1$s” was also changed elsewhere – your version is kept as a conflict copy</string>
+    <string name="ed_tabs_left">More tabs on the left</string>
+    <string name="ed_tabs_right">More tabs on the right</string>
     <string name="ed_rename">Rename…</string>
     <string name="ed_copy_saved">Copy saved: %1$s</string>
     <string name="ed_update_check">Check for updates</string>

@@ -21,6 +21,7 @@ import android.view.ContextMenu;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Menu;
+import android.view.MotionEvent;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
@@ -94,6 +95,12 @@ public class EditorActivity extends Activity {
     private Doc cur;
     private Doc saveAsDoc;
     private LinearLayout menuBar, tabBar, findBar;
+    private HorizontalScrollView tabScroll;
+    private TextView tabLeft, tabRight; // Pfeile: links/rechts liegen noch verborgene Tabs
+    // Tab ziehen (umsortieren): Maus = drücken + ziehen, Finger = lange drücken + ziehen
+    private Doc dragDoc;
+    private boolean dragging, dragMoved, dragMouse;
+    private float dragDownX, dragRawX, dragGrab, dragLeft;
     private TextView jumpEnd, jumpTop, statusEol, statusEnc;
     /** Sprungknöpfe ↑/↓ nach Finger-Scrollen für ein paar Sekunden zeigen. */
     private boolean scrollBubbles;
@@ -228,9 +235,17 @@ public class EditorActivity extends Activity {
         root.addView(menuBar);
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
+        tabScroll = hs;
         hs.setHorizontalScrollBarEnabled(false);
         hs.setFillViewport(true); // Tableiste füllt die Breite -> freie Fläche rechts gehört zur Leiste
         tabBar = new LinearLayout(this);
+        // schmale hellere senkrechte Linie zwischen den Tabs
+        android.graphics.drawable.GradientDrawable sep = new android.graphics.drawable.GradientDrawable();
+        sep.setColor(0xFF6A6A70);
+        sep.setSize(dp(1), 1);
+        tabBar.setDividerDrawable(sep);
+        tabBar.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
+        tabBar.setDividerPadding(dp(8));
         // Doppelklick/Doppeltipp auf freie Fläche der Tableiste = neue Datei (wie Notepad++)
         final android.view.GestureDetector dbl = new android.view.GestureDetector(this,
                 new android.view.GestureDetector.SimpleOnGestureListener() {
@@ -252,7 +267,34 @@ public class EditorActivity extends Activity {
         });
         hs.addView(tabBar, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        root.addView(hs);
+        // Zeile: [‹] Tabs [›] - die Pfeile erscheinen nur, wenn auf der Seite Tabs verborgen sind
+        LinearLayout tabRow = new LinearLayout(this);
+        tabLeft = tabArrow("‹", R.string.ed_tabs_left, -1);
+        tabRight = tabArrow("›", R.string.ed_tabs_right, 1);
+        tabRow.addView(tabLeft, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        tabRow.addView(hs, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        tabRow.addView(tabRight, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(tabRow);
+        hs.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+            public void onScrollChange(View v, int x, int y, int ox, int oy) {
+                updateTabArrows();
+            }
+        });
+        View.OnLayoutChangeListener relayout = new View.OnLayoutChangeListener() {
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                // gezogener Tab bleibt unter dem Finger, auch wenn die Nachbarn gerade umgestellt wurden
+                if (dragging && dragDoc != null) dragDoc.tab.setTranslationX(dragLeft - dragDoc.tab.getLeft());
+                tabScroll.post(new Runnable() {
+                    public void run() {
+                        updateTabArrows();
+                    }
+                });
+            }
+        };
+        tabBar.addOnLayoutChangeListener(relayout);
+        hs.addOnLayoutChangeListener(relayout);
 
         findBar = new LinearLayout(this);
         findBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -415,7 +457,7 @@ public class EditorActivity extends Activity {
 
     private void applyColors() {
         // Leisten (Menü, Tabs, Suche, Status) immer dunkel; "hell" betrifft nur den Textbereich
-        cBar = 0xFF2D2D30; cBarText = 0xFFE0E0E0; cTab = 0xFF2D2D30; cTabActive = 0xFF1E1E1E;
+        cBar = 0xFF2D2D30; cBarText = 0xFFE0E0E0; cTab = 0xFF2D2D30; cTabActive = 0xFF5A5A61; // aktueller Tab heller als die Leiste
         cStatus = 0xFF007ACC; cStatusText = 0xFFFFFFFF;
         if (dark) {
             cBg = 0xFF1E1E1E; cText = 0xFFDCDCDC; cGutter = 0xFF252526; cGutterText = 0xFF858585; cSel = 0xFF264F78;
@@ -427,6 +469,9 @@ public class EditorActivity extends Activity {
         menuBar.setBackgroundColor(cBar);
         for (int i = 0; i < menuBar.getChildCount(); i++) ((TextView) menuBar.getChildAt(i)).setTextColor(cBarText);
         ((View) tabBar.getParent()).setBackgroundColor(cBar);
+        ((View) tabLeft.getParent()).setBackgroundColor(cBar);
+        tabLeft.setTextColor(cBarText);
+        tabRight.setTextColor(cBarText);
         findBar.setBackgroundColor(cBar);
         findField.setTextColor(cBarText);
         findField.setHintTextColor(0xFF9A9A9A);
@@ -532,6 +577,11 @@ public class EditorActivity extends Activity {
         });
         d.tabTitle.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View v) {
+                if (dragging) return true; // Maus zieht schon
+                if (dragDoc == d && !dragMouse) {
+                    startTabDrag(d, v); // Finger: Tab anheben; loslassen ohne Ziehen -> Tab-Menü
+                    return true;
+                }
                 tabMenu(d);
                 return true;
             }
@@ -579,11 +629,16 @@ public class EditorActivity extends Activity {
             v.setOnTouchListener(middle);
             v.setOnGenericMotionListener(middleBtn);
         }
+        final View.OnTouchListener middleTouch = middle;
+        d.tabTitle.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                return middleTouch.onTouch(v, e) || tabDrag(d, v, e);
+            }
+        });
         d.tab.addView(d.tabTitle);
         d.tab.addView(close);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.rightMargin = dp(1);
         int pos = index < 0 || index > docs.size() ? docs.size() : index;
         docs.add(pos, d);
         tabBar.addView(d.tab, pos, lp);
@@ -618,6 +673,157 @@ public class EditorActivity extends Activity {
             d.tabTitle.setTextColor(d == cur ? 0xFFFFFFFF : 0xFFB0B0B0);
             ((TextView) d.tab.getChildAt(1)).setTextColor(0xFF9A9A9A);
         }
+    }
+
+    private TextView tabArrow(String glyph, int tip, final int dir) {
+        TextView b = new TextView(this);
+        b.setText(glyph);
+        b.setTextSize(22);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(10), 0, dp(10), dp(2));
+        b.setBackgroundColor(0xFF3A3A3E);
+        b.setTooltipText(getString(tip));
+        b.setContentDescription(getString(tip));
+        b.setVisibility(View.GONE);
+        b.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                scrollTabs(dir);
+            }
+        });
+        return b;
+    }
+
+    private void updateTabArrows() {
+        if (tabLeft == null) return;
+        int x = tabScroll.getScrollX();
+        showIf(tabLeft, x > 0);
+        showIf(tabRight, x + tabScroll.getWidth() < tabBar.getWidth() - 1);
+    }
+
+    private static void showIf(View v, boolean show) {
+        int want = show ? View.VISIBLE : View.GONE;
+        if (v.getVisibility() != want) v.setVisibility(want);
+    }
+
+    /** Pfeil: der erste (teilweise) verborgene Tab und zwei weitere werden sichtbar. */
+    private void scrollTabs(int dir) {
+        int n = tabBar.getChildCount(), x = tabScroll.getScrollX(), w = tabScroll.getWidth();
+        if (n == 0) return;
+        if (dir > 0) {
+            int i = 0;
+            while (i < n && tabBar.getChildAt(i).getRight() <= x + w) i++;
+            tabScroll.smoothScrollTo(tabBar.getChildAt(Math.min(n - 1, i + 2)).getRight() - w, 0);
+        } else {
+            int i = n - 1;
+            while (i >= 0 && tabBar.getChildAt(i).getLeft() >= x) i--;
+            tabScroll.smoothScrollTo(tabBar.getChildAt(Math.max(0, i - 2)).getLeft(), 0);
+        }
+    }
+
+    /** Tabs umsortieren: Maus = drücken und ziehen; Finger = lange drücken, dann ziehen (sonst scrollt die Leiste). */
+    private boolean tabDrag(Doc d, View v, MotionEvent e) {
+        float x = e.getRawX();
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                dragMouse = e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE;
+                // Maus nur mit der linken Taste ziehen (rechts = Tab-Menü)
+                dragDoc = !dragMouse || (e.getButtonState() & MotionEvent.BUTTON_PRIMARY) != 0 ? d : null;
+                dragging = false;
+                dragMoved = false;
+                dragDownX = dragRawX = x;
+                return false;
+            case MotionEvent.ACTION_MOVE:
+                if (dragDoc != d) return false;
+                boolean beyond = Math.abs(x - dragDownX) >= android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+                if (!dragging) {
+                    if (!dragMouse || !beyond) return false;
+                    v.cancelLongPress();
+                    startTabDrag(d, v);
+                }
+                if (beyond) dragMoved = true;
+                dragRawX = x;
+                if (dragMoved) moveTabDrag(d);
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (dragDoc != d) return false;
+                dragDoc = null;
+                if (!dragging) return false;
+                boolean menu = e.getActionMasked() == MotionEvent.ACTION_UP && !dragMouse && !dragMoved;
+                endTabDrag(d);
+                v.setPressed(false);
+                if (menu) tabMenu(d);
+                return true;
+        }
+        return false;
+    }
+
+    private void startTabDrag(final Doc d, View v) {
+        dragging = true;
+        dragDoc = d;
+        v.getParent().requestDisallowInterceptTouchEvent(true); // Leiste soll jetzt nicht scrollen
+        int[] loc = new int[2];
+        d.tab.getLocationOnScreen(loc);
+        dragGrab = dragDownX - loc[0];
+        int[] bl = new int[2];
+        tabBar.getLocationOnScreen(bl);
+        dragLeft = loc[0] - bl[0];
+        d.tab.setTranslationZ(dp(6));
+        d.tab.setAlpha(0.85f);
+        // am Rand der Leiste weiterscrollen, solange der Tab dort gehalten wird
+        tabScroll.postDelayed(new Runnable() {
+            public void run() {
+                if (!dragging || dragDoc != d) return;
+                int[] hl = new int[2];
+                tabScroll.getLocationOnScreen(hl);
+                float vx = dragRawX - hl[0];
+                int step = vx < dp(36) ? -dp(14) : vx > tabScroll.getWidth() - dp(36) ? dp(14) : 0;
+                if (step != 0 && dragMoved) {
+                    tabScroll.scrollBy(step, 0);
+                    moveTabDrag(d);
+                }
+                tabScroll.postDelayed(this, 30);
+            }
+        }, 30);
+    }
+
+    private void moveTabDrag(Doc d) {
+        int[] bl = new int[2];
+        tabBar.getLocationOnScreen(bl);
+        float left = Math.max(0, Math.min(tabBar.getWidth() - d.tab.getWidth(), dragRawX - bl[0] - dragGrab));
+        float center = left + d.tab.getWidth() / 2f;
+        int i = docs.indexOf(d);
+        // Nachbarn tauschen, sobald die Mitte des gezogenen Tabs über ihre Mitte kommt
+        while (i + 1 < docs.size() && center > mid(docs.get(i + 1).tab)) swapTabs(i, ++i);
+        while (i > 0 && center < mid(docs.get(i - 1).tab)) swapTabs(--i, i + 1);
+        dragLeft = left;
+        d.tab.setTranslationX(left - d.tab.getLeft());
+    }
+
+    private static float mid(View v) {
+        return v.getLeft() + v.getWidth() / 2f;
+    }
+
+    /** Tabs a und a+1 tauschen. Bewegt wird immer der Nachbar - den gezogenen Tab herauszunehmen würde das Ziehen abbrechen. */
+    private void swapTabs(int a, int b) {
+        Doc da = docs.get(a), db = docs.get(b);
+        docs.set(a, db);
+        docs.set(b, da);
+        if (da == dragDoc) {
+            tabBar.removeView(db.tab);
+            tabBar.addView(db.tab, a);
+        } else {
+            tabBar.removeView(da.tab);
+            tabBar.addView(da.tab, b);
+        }
+    }
+
+    private void endTabDrag(Doc d) {
+        dragging = false;
+        d.tab.setTranslationX(0);
+        d.tab.setTranslationZ(0);
+        d.tab.setAlpha(1f);
+        if (dragMoved) scheduleSave(); // neue Reihenfolge merken
     }
 
     /** Neuer Tab = neue Notiz "neu N.txt" im OneDrive-Ordner (Nummer höher als alle vorhandenen). */
@@ -1754,29 +1960,57 @@ public class EditorActivity extends Activity {
         in.setSingleLine(true);
         in.setText(title(d));
         in.selectAll();
-        new AlertDialog.Builder(this)
+        // ohne das springt Enter auf den nächsten Knopf ("Abbrechen") und löst ihn beim Loslassen aus
+        in.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        final AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle(R.string.ed_rename)
                 .setView(in)
                 .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
-                        String n = in.getText().toString().trim().replaceAll("[\\\\/:*?\"<>|]", "_");
-                        if (n.isEmpty()) return;
-                        if (!n.contains(".")) n += ".txt";
-                        if (n.equalsIgnoreCase(d.name) || nameTaken(n)) return;
-                        // OneDrive: unter neuem Namen neu anlegen, alte Datei löschen
-                        if (d.itemId != null) pendingDeletes.add(d.itemId + "|");
-                        d.name = n;
-                        d.itemId = null;
-                        d.eTag = null;
-                        d.rev++;
-                        d.dirty = true;
-                        refreshTabs();
-                        scheduleSave();
-                        requestSync();
+                        applyRename(d, in.getText().toString());
                     }
                 })
                 .setNegativeButton(android.R.string.cancel, null)
-                .show();
+                .create();
+        in.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            public boolean onEditorAction(TextView v, int a, KeyEvent e) {
+                // Bildschirmtastatur: "Fertig" (e == null); Hardware-Enter: erst beim Loslassen übernehmen
+                if (e == null || e.getAction() == KeyEvent.ACTION_UP) {
+                    if (dlg.isShowing()) {
+                        dlg.dismiss();
+                        applyRename(d, in.getText().toString());
+                    }
+                }
+                return true;
+            }
+        });
+        in.setOnKeyListener(new View.OnKeyListener() {
+            public boolean onKey(View v, int k, KeyEvent e) {
+                if (k != KeyEvent.KEYCODE_ESCAPE) return false;
+                if (e.getAction() == KeyEvent.ACTION_UP) dlg.cancel();
+                return true;
+            }
+        });
+        dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        dlg.show();
+        in.requestFocus();
+    }
+
+    private void applyRename(Doc d, String raw) {
+        String n = raw.trim().replaceAll("[\\\\/:*?\"<>|]", "_");
+        if (n.isEmpty()) return;
+        if (!n.contains(".")) n += ".txt";
+        if (n.equalsIgnoreCase(d.name) || nameTaken(n)) return;
+        // OneDrive: unter neuem Namen neu anlegen, alte Datei löschen
+        if (d.itemId != null) pendingDeletes.add(d.itemId + "|");
+        d.name = n;
+        d.itemId = null;
+        d.eTag = null;
+        d.rev++;
+        d.dirty = true;
+        refreshTabs();
+        scheduleSave();
+        requestSync();
     }
 
     private void toast(final String s) {

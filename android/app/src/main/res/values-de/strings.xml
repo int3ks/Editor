@@ -44,6 +44,8 @@
     <string name="ed_sync_failed">OneDrive-Abgleich fehlgeschlagen: %1$s</string>
     <string name="ed_sync_now">Jetzt abgleichen</string>
     <string name="ed_conflict">„%1$s“ wurde auch woanders geändert – deine Fassung ist als Konfliktkopie erhalten</string>
+    <string name="ed_tabs_left">Weitere Tabs links</string>
+    <string name="ed_tabs_right">Weitere Tabs rechts</string>
     <string name="ed_rename">Umbenennen…</string>
     <string name="ed_copy_saved">Kopie gespeichert: %1$s</string>
     <string name="ed_update_check">Nach Updates suchen</string>
