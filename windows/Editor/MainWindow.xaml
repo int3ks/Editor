@@ -104,6 +104,11 @@
                             <Trigger Property="Role" Value="TopLevelHeader">
                                 <Setter TargetName="Gesture" Property="Visibility" Value="Collapsed" />
                             </Trigger>
+                            <!-- Untermenü im Menü (z. B. "An Claude senden"): nach rechts aufklappen, Pfeil statt Kürzel -->
+                            <Trigger Property="Role" Value="SubmenuHeader">
+                                <Setter TargetName="PART_Popup" Property="Placement" Value="Right" />
+                                <Setter TargetName="Gesture" Property="Text" Value="›" />
+                            </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Foreground" Value="#FF6D6D6D" />
                             </Trigger>
@@ -211,6 +216,8 @@
                 <Separator />
                 <MenuItem Header="Zwei Tabs vergleichen" Click="CompareMenu_Click" />
                 <Separator />
+                <MenuItem Header="An Claude senden" SubmenuOpened="ClaudeMenu_Opened"><MenuItem /></MenuItem>
+                <Separator />
                 <MenuItem Header="Öffnen mit …" Click="FileAssoc_Click" />
                 <Separator />
                 <MenuItem Header="Über Editor …" Click="About_Click" />
@@ -264,6 +271,7 @@
                         <MenuItem Header="Alles markieren" InputGestureText="Strg+A" Click="SelectAll_Click" />
                         <Separator />
                         <MenuItem x:Name="MenuWeb" Header="Im Web suchen" Click="WebSearch_Click" />
+                        <MenuItem x:Name="MenuClaude" Header="An Claude senden"><MenuItem /></MenuItem>
                     </ContextMenu>
                 </ae:TextEditor.ContextMenu>
             </ae:TextEditor>

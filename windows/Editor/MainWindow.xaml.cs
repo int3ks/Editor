@@ -1096,10 +1096,14 @@ namespace InteksEditor
                     case Key.D8: case Key.NumPad8: if (!shift) break; Special_Click(null, null); e.Handled = true; return;
                     case Key.E: if (!shift) break; Emoji_Click(null, null); e.Handled = true; return;
                     case Key.U: if (!shift) break; CharCode_Click(null, null); e.Handled = true; return;
-                    case Key.F: if (shift) { FindAll(); e.Handled = true; return; } break;
+                    case Key.F:
+                        if (shift) { FindAll(); e.Handled = true; return; }
+                        if (alt) { ContinueClaude(); e.Handled = true; return; }
+                        break;
                     case Key.J: if (alt) { Format("JSON"); e.Handled = true; return; } break;
                     case Key.C: if (alt) { Format("CSS"); e.Handled = true; return; } break;
                     case Key.X: if (alt) { Format("XML"); e.Handled = true; return; } break;
+                    case Key.K: if (alt) { SendToClaude(); e.Handled = true; return; } break;
                     case Key.Tab:
                     case Key.PageDown:
                     case Key.PageUp:
@@ -1117,6 +1121,8 @@ namespace InteksEditor
                 }
             }
             if (k == Key.F2 && !ctrl) { Rename(cur); e.Handled = true; }
+            // Copilot-Taste (meldet sich als Win+Shift+F23) - kommt nur an, wenn Windows sie nicht selbst abfängt
+            if (k == Key.F23) { SendToClaude(); e.Handled = true; }
         }
 
         private void Ed_Wheel(object sender, MouseWheelEventArgs e)
@@ -1325,6 +1331,49 @@ namespace InteksEditor
             MenuWeb.IsEnabled = text.Length > 0;
             MenuWeb.Header = text.Length == 0 ? "Im Web suchen"
                 : "Im Web suchen: „" + (text.Length > 24 ? text.Substring(0, 24) + "…" : text) + "“";
+            MenuClaude.Header = sel ? "Markierung an Claude senden" : "Ganzen Tab an Claude senden";
+            FillClaudeMenu(MenuClaude);
+        }
+
+        private void ClaudeMenu_Opened(object s, RoutedEventArgs e)
+        {
+            if (e.OriginalSource == s) FillClaudeMenu((MenuItem)s);
+        }
+
+        /// <summary>Ziele aus Claudes Sprungliste: neuer Chat, Code-Sitzung in Projekt, Sitzung fortsetzen, nur nach vorne.</summary>
+        private void FillClaudeMenu(MenuItem m)
+        {
+            m.Items.Clear();
+            string folder = cur != null && !cur.Note && cur.Path != null ? ClaudeSend.ProjectFolder(cur.Path) : null;
+            bool first = true; // erste "fortsetzen"-Sitzung = Strg+Alt+F
+            foreach (var t in ClaudeSend.Targets(folder))
+            {
+                if (t == null) { m.Items.Add(new Separator()); continue; }
+                string gesture = t.Url == null ? "Strg+Alt+K" : "";
+                if (first && ClaudeSend.IsContinue(t)) { gesture = "Strg+Alt+F"; first = false; }
+                var mi = new MenuItem { Header = t.Label.Replace("_", "__"), InputGestureText = gesture };
+                var target = t;
+                mi.Click += (o, a) => SendToClaude(target);
+                m.Items.Add(mi);
+            }
+        }
+
+        /// <summary>Markierung (sonst ganzen Tab) in die Zwischenablage und Claude-App nach vorne (ClaudeSend.cs).</summary>
+        /// <summary>Strg+Alt+F: in der zuletzt benutzten Code-Sitzung aus Claudes Sprungliste fortsetzen.</summary>
+        private void ContinueClaude()
+        {
+            if (cur == null) return;
+            var t = ClaudeSend.Targets(null).FirstOrDefault(x => x != null && ClaudeSend.IsContinue(x));
+            if (t != null) { SendToClaude(t); return; }
+            SendToClaude(); // keine Sitzung in der Sprungliste: kopieren und Claude nach vorne
+            Status.Text = "Keine Sitzung zum Fortsetzen gefunden – " + Status.Text;
+        }
+
+        private void SendToClaude(ClaudeSend.Target target = null)
+        {
+            if (cur == null) return;
+            string text = Ed.SelectionLength > 0 ? Ed.SelectedText : cur.Document.Text;
+            Status.Text = target == null ? ClaudeSend.Send(text) : ClaudeSend.Send(text, target);
         }
 
         /// <summary>Menü zu, Fokus zurück in den Text - sonst landet die nächste Taste nirgends.</summary>
