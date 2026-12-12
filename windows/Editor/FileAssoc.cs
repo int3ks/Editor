@@ -68,13 +68,10 @@ namespace InteksEditor
         }
 
         /// <summary>Aktuelle Windows-Zuordnung zeigt auf uns?</summary>
-        public static bool IsOurs(string ext)
-        {
-            using var uc = Registry.CurrentUser.OpenSubKey($@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\UserChoice");
-            if (uc?.GetValue("ProgId") is string p) return p == ProgId;
-            using var cls = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{ext}");
-            return cls?.GetValue("") as string == ProgId;
-        }
+        /// <summary>Öffnet Windows die Endung per Doppelklick wirklich mit uns? (tatsächliche Zuordnung, nicht nur
+        /// unser Registry-Eintrag: Windows 10/11 nimmt den bei Typen mit bisheriger App oft nicht an.)</summary>
+        public static bool IsOurs(string ext) =>
+            string.Equals(Query(ext, 2), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>Registriert die gewählten Endungen, entfernt die abgewählten. Rückgabe: Endungen, bei denen
         /// Windows weiterhin eine andere App nimmt.</summary>
@@ -205,8 +202,10 @@ namespace InteksEditor
                 return;
             }
             int r = InputBox.Choice(owner, "Editor",
-                "Windows lässt sich für diese Typen die Standard-App nicht von Programmen setzen:\n" + string.Join(" ", rest) +
-                "\n\nIn den Windows-Einstellungen (Standard-Apps → Editor) kannst du sie selbst umstellen.",
+                "Editor ist registriert. Für diese Typen lässt Windows die Standard-App aber nur von dir selbst setzen:\n\n" +
+                string.Join(" ", rest) +
+                "\n\n„Einstellungen öffnen“ zeigt die Standard-Apps von Editor – dort oben „Als Standard festlegen“ " +
+                "klicken, dann gilt Editor für alle gewählten Typen.",
                 "Einstellungen öffnen", "Schließen");
             if (r == 0)
                 try { Process.Start(new ProcessStartInfo("ms-settings:defaultapps?registeredAppUser=" + AppName) { UseShellExecute = true }); } catch { }
