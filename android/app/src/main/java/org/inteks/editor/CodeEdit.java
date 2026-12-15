@@ -42,6 +42,10 @@ public class CodeEdit extends EditText {
         /** Mit dem Finger gescrollt (Wischen oder Schwung) - für die Sprungknöpfe ↑/↓. */
         default void onFingerScroll(CodeEdit e) {
         }
+
+        /** Strg+Klick auf einen Link (Links.java): ganze URL öffnen. */
+        default void onLinkClick(CodeEdit e, String url) {
+        }
     }
 
     Listener listener;
@@ -574,10 +578,44 @@ public class CodeEdit extends EditText {
     }
 
     private float downX, downY;
+    /** Strg gedrückt (Tastatur am Tablet) - Maus-Events tragen es im MetaState, Finger-Tipps nicht immer. */
+    private boolean ctrlKey;
+    /** Strg+Klick auf einen Link: Geste gehört uns bis zum Loslassen, dann öffnen. */
+    private String linkDown;
+
+    private boolean ctrl(MotionEvent ev) {
+        return ctrlKey || (ev.getMetaState() & KeyEvent.META_CTRL_ON) != 0;
+    }
+
+    /** Link genau unter dem Punkt (nicht rechts neben dem Zeilenende) - sonst null. */
+    private String linkAtPoint(float x, float y) {
+        Layout l = getLayout();
+        Editable t = getText();
+        if (l == null || t == null) return null;
+        int line = l.getLineForVertical((int) y - getTotalPaddingTop() + getScrollY());
+        float lx = x - getTotalPaddingLeft() + getScrollX();
+        if (lx < l.getLineLeft(line) || lx > l.getLineRight(line)) return null;
+        int off = l.getOffsetForHorizontal(line, lx);
+        return Links.at(t, off, off);
+    }
+
+    @Override
+    public android.view.PointerIcon onResolvePointerIcon(MotionEvent ev, int pointerIndex) {
+        if (ctrl(ev) && linkAtPoint(ev.getX(pointerIndex), ev.getY(pointerIndex)) != null)
+            return android.view.PointerIcon.getSystemIcon(getContext(), android.view.PointerIcon.TYPE_HAND);
+        return super.onResolvePointerIcon(ev, pointerIndex);
+    }
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
         int a = ev.getActionMasked();
+        // Strg+Klick/-Tipp auf einen Link: kein Cursor setzen, kein Markieren, beim Loslassen öffnen
+        if (a == MotionEvent.ACTION_DOWN && ctrl(ev) && barAt(ev) == 0) linkDown = linkAtPoint(ev.getX(), ev.getY());
+        if (linkDown != null) {
+            if (a == MotionEvent.ACTION_UP && listener != null) listener.onLinkClick(this, linkDown);
+            if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) linkDown = null;
+            return true;
+        }
         if (velocity == null) velocity = VelocityTracker.obtain();
         velocity.addMovement(ev);
         if (a == MotionEvent.ACTION_DOWN) {
@@ -679,7 +717,20 @@ public class CodeEdit extends EditText {
     }
 
     @Override
+    public boolean onKeyUp(int keyCode, KeyEvent e) {
+        if (keyCode == KeyEvent.KEYCODE_CTRL_LEFT || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) ctrlKey = false;
+        return super.onKeyUp(keyCode, e);
+    }
+
+    @Override
+    protected void onFocusChanged(boolean focused, int direction, android.graphics.Rect previous) {
+        super.onFocusChanged(focused, direction, previous);
+        if (!focused) ctrlKey = false; // Strg-Loslassen woanders nicht verpassen
+    }
+
+    @Override
     public boolean onKeyDown(int keyCode, KeyEvent e) {
+        if (keyCode == KeyEvent.KEYCODE_CTRL_LEFT || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) ctrlKey = true;
         if (keyCode == KeyEvent.KEYCODE_TAB && !e.isCtrlPressed() && !e.isAltPressed() && !e.isShiftPressed() && getKeyListener() != null) {
             int s = Math.max(0, Math.min(getSelectionStart(), getSelectionEnd()));
             int en = Math.max(getSelectionStart(), getSelectionEnd());

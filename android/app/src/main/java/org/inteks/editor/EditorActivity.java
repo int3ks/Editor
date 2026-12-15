@@ -586,6 +586,10 @@ public class EditorActivity extends Activity {
             public void onFingerScroll(CodeEdit e) {
                 if (d == cur) fingerScrolled();
             }
+
+            public void onLinkClick(CodeEdit e, String url) {
+                openLink(url);
+            }
         };
         d.edit.addTextChangedListener(new TextWatcher() {
             private String before;
