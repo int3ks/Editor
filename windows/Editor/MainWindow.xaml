@@ -152,6 +152,15 @@
             <DockPanel>
                 <Image DockPanel.Dock="Left" Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}"
                        Width="16" Height="16" Margin="10,0,8,0" />
+                <!-- Dreht sich, solange OneDrive beschäftigt ist (OneDriveStatus); Tooltip nennt den Grund -->
+                <TextBlock x:Name="SyncIcon" DockPanel.Dock="Left" Text="&#xE895;" Visibility="Collapsed"
+                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource BarText}"
+                           Width="16" Height="16" TextAlignment="Center" LineHeight="16" LineStackingStrategy="BlockLineHeight"
+                           VerticalAlignment="Center" Margin="0,0,8,0" RenderTransformOrigin="0.5,0.5" Background="Transparent">
+                    <TextBlock.RenderTransform>
+                        <RotateTransform x:Name="SyncRot" />
+                    </TextBlock.RenderTransform>
+                </TextBlock>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                     <Button x:Name="BtnMin" Style="{StaticResource CapBtn}" Content="&#xE921;" ToolTip="Minimieren" Click="Min_Click" />
                     <Button x:Name="BtnMax" Style="{StaticResource CapBtn}" Content="&#xE922;" ToolTip="Maximieren" Click="Max_Click" />

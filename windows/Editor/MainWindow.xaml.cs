@@ -113,6 +113,28 @@ namespace InteksEditor
             SourceInitialized += (s, e) => DarkTitleBar();
             StateChanged += (s, e) => SyncMaxGlyph();
             Loaded += (s, e) => Updater.CheckOnStart(this);
+
+            var oneDrive = new OneDriveStatus(notesDir, Dispatcher);
+            oneDrive.Changed += ShowSyncBusy;
+            oneDrive.Start();
+        }
+
+        /// <summary>Sync-Symbol neben dem App-Icon: dreht sich, solange OneDrive beschäftigt ist.</summary>
+        private void ShowSyncBusy(bool busy, string reason)
+        {
+            SyncIcon.ToolTip = busy ? reason : null;
+            if (busy == (SyncIcon.Visibility == Visibility.Visible)) return;
+            if (busy)
+            {
+                SyncIcon.Visibility = Visibility.Visible;
+                SyncRot.BeginAnimation(RotateTransform.AngleProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 360,
+                    TimeSpan.FromSeconds(1.5)) { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever });
+            }
+            else
+            {
+                SyncRot.BeginAnimation(RotateTransform.AngleProperty, null);
+                SyncIcon.Visibility = Visibility.Collapsed;
+            }
         }
 
         // ---------------------------------------------------------------- Notizordner
