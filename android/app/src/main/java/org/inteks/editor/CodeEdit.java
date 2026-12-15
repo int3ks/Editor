@@ -63,6 +63,7 @@ public class CodeEdit extends EditText {
     private String commentName;
     private static final int COMMENT_MAX = 2_000_000; // größere Texte nicht färben
     private final Runnable commentRun = this::applyComments;
+    private final Runnable linkRun = this::applyLinks;
 
     // Scrollbars + Schwung. Bewusst ohne Initialisierer: TextView kann setHorizontallyScrolling schon im
     // Super-Konstruktor aufrufen, Feld-Initialisierer würden den Wert danach wieder überschreiben.
@@ -117,6 +118,8 @@ public class CodeEdit extends EditText {
                 recomputeLines();
                 if (changeStart >= 0 && (showSpecial || emojiCodes)) applyCodeSpans(changeStart, changeEnd);
                 if (commentStyle != null) scheduleComments(300);
+                removeCallbacks(linkRun);
+                postDelayed(linkRun, 300);
                 changeStart = changeEnd = -1;
                 textVersion++;
                 stopFling();
@@ -179,6 +182,39 @@ public class CodeEdit extends EditText {
             if (keep.remove(key) == null) t.setSpan(new CommentSpan(), r[k], r[k + 1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         for (CommentSpan sp : keep.values()) t.removeSpan(sp);
+    }
+
+    /** Links dezent unterstreichen (Links.java); wie bei den Kommentaren nur geänderte Spans anfassen. */
+    private void applyLinks() {
+        Editable t = getText();
+        if (t == null) return;
+        LinkSpan[] old = t.getSpans(0, t.length(), LinkSpan.class);
+        int[] r = t.length() > Links.MAX ? new int[]{1} : Links.scan(t);
+        java.util.HashMap<Long, LinkSpan> keep = new java.util.HashMap<>();
+        for (LinkSpan sp : old) keep.put(((long) t.getSpanStart(sp) << 32) | t.getSpanEnd(sp), sp);
+        for (int k = 1; k < r[0]; k += 2) {
+            long key = ((long) r[k] << 32) | r[k + 1];
+            if (keep.remove(key) == null) t.setSpan(new LinkSpan(), r[k], r[k + 1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        for (LinkSpan sp : keep.values()) t.removeSpan(sp);
+    }
+
+    /** Unterstrichen in Textfarbe. Kein ParcelableSpan: geht beim Kopieren nicht mit (nur reiner Text). */
+    static final class LinkSpan extends CharacterStyle implements UpdateAppearance {
+        @Override
+        public void updateDrawState(TextPaint tp) {
+            tp.setUnderlineText(true);
+        }
+    }
+
+    /**
+     * Texteditor, kein Word: Einfügen immer als reiner Text, sonst kämen Formatierungen aus Browser & Co. mit
+     * (und beim nächsten Kopieren wieder hinaus). Kopieren ist schon rein, unsere Spans sind nicht Parcelable.
+     */
+    @Override
+    public boolean onTextContextMenuItem(int id) {
+        if (id == android.R.id.paste) id = android.R.id.pasteAsPlainText;
+        return super.onTextContextMenuItem(id);
     }
 
     /** Grau für Kommentare. Absichtlich kein ParcelableSpan: geht beim Kopieren nicht in die Zwischenablage mit. */

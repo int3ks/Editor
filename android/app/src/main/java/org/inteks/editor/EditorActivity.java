@@ -59,6 +59,7 @@ public class EditorActivity extends Activity {
     private static final int REQ_OPEN = 1, REQ_SAVE_AS = 2, REQ_LOGIN = 3, REQ_FONT = 4;
     private static final int MENU_FILE = 100, MENU_EDIT = 101, MENU_SEARCH = 102, MENU_VIEW = 103, MENU_TOOLS = 105, MENU_COMBINED = 106;
     private static final int MENU_WEB = 110; // eigener Punkt im Rechtsklick-Menü der Maus
+    private static final int MENU_LINK = 111; // „Link öffnen“ davor, nur wenn Markierung/Cursor in einem Link
     private static final int MAX_BYTES = 8 * 1024 * 1024;
 
     static class Edit {
@@ -175,6 +176,20 @@ public class EditorActivity extends Activity {
         View focus = getCurrentFocus();
         if (!(focus instanceof TextView) || mode.getMenu() == null) return;
         final TextView tv = (TextView) focus;
+        final String url = linkAt(tv);
+        if (url != null) {
+            MenuItem link = mode.getMenu().add(R.string.ed_open_link);
+            link.setIcon(R.drawable.ic_link);
+            link.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+            link.setOnMenuItemClickListener(new MenuItem.OnMenuItemClickListener() {
+                @Override
+                public boolean onMenuItemClick(MenuItem it) {
+                    openLink(url);
+                    mode.finish();
+                    return true;
+                }
+            });
+        }
         MenuItem item = mode.getMenu().add(R.string.ed_web_search);
         item.setIcon(R.drawable.ic_search);
         item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
@@ -186,6 +201,21 @@ public class EditorActivity extends Activity {
                 return true;
             }
         });
+    }
+
+    /** Link, in dem Markierung oder Cursor liegt (ganze URL, auch bei Teilmarkierung) - sonst null. */
+    private static String linkAt(TextView tv) {
+        int a = Math.min(tv.getSelectionStart(), tv.getSelectionEnd());
+        int b = Math.max(tv.getSelectionStart(), tv.getSelectionEnd());
+        return Links.at(tv.getText(), a, b);
+    }
+
+    private void openLink(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            Toast.makeText(this, R.string.ed_no_browser, Toast.LENGTH_LONG).show();
+        }
     }
 
     /** Markierten Text in Google suchen: Auswahl wie beim Kopieren, Zeilenumbrüche als Leerzeichen, max. 500 Zeichen. */
@@ -212,6 +242,18 @@ public class EditorActivity extends Activity {
     private void webSearchItem(ContextMenu menu, View v) {
         if (menu.size() == 0 || !(v instanceof TextView)) return;
         final TextView tv = (TextView) v;
+        final String url = linkAt(tv);
+        if (url != null) {
+            MenuItem link = menu.add(3, MENU_LINK, 99, R.string.ed_open_link);
+            link.setIcon(R.drawable.ic_link);
+            link.setOnMenuItemClickListener(new MenuItem.OnMenuItemClickListener() {
+                @Override
+                public boolean onMenuItemClick(MenuItem it) {
+                    openLink(url);
+                    return true;
+                }
+            });
+        }
         MenuItem item = menu.add(3, MENU_WEB, 100, R.string.ed_web_search);
         item.setIcon(R.drawable.ic_search);
         item.setEnabled(tv.getSelectionStart() != tv.getSelectionEnd());
@@ -517,7 +559,7 @@ public class EditorActivity extends Activity {
         d.session = session;
         d.edit = new CodeEdit(this);
         styleEdit(d.edit);
-        // Rechtsklick mit der Maus: Android füllt sein Menü, wir hängen „Im Web suchen" hinten dran.
+        // Rechtsklick mit der Maus: Android füllt sein Menü, wir hängen „Link öffnen“/„Im Web suchen" hinten dran.
         d.edit.setOnCreateContextMenuListener(new View.OnCreateContextMenuListener() {
             @Override
             public void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo info) {

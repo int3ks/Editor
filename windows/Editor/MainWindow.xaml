@@ -279,7 +279,9 @@
                         <Separator />
                         <MenuItem Header="Alles markieren" InputGestureText="Strg+A" Click="SelectAll_Click" />
                         <Separator />
-                        <MenuItem x:Name="MenuWeb" Header="Im Web suchen" Click="WebSearch_Click" />
+                        <MenuItem x:Name="MenuLink" Header="Link öffnen" Click="OpenLink_Click" Visibility="Collapsed" />
+                        <MenuItem x:Name="MenuWeb" Header="Im Web suchen" Click="WebSearch_Click"
+                                  ToolTip="Markierten Text bei Google suchen" />
                         <MenuItem x:Name="MenuClaude" Header="An Claude senden"><MenuItem /></MenuItem>
                     </ContextMenu>
                 </ae:TextEditor.ContextMenu>

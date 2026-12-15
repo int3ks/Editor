@@ -111,5 +111,6 @@
     <string name="ed_font_from_file">Font from file …</string>
     <string name="ed_font_invalid">Not a usable font file (.ttf/.otf)</string>
     <string name="ed_web_search">Search the web</string>
+    <string name="ed_open_link">Open link</string>
     <string name="ed_no_browser">No browser found</string>
 </resources>

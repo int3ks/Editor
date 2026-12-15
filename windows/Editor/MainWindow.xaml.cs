@@ -79,7 +79,7 @@ namespace InteksEditor
 
             search = SearchPanel.Install(Ed);
             Ed.Options.ConvertTabsToSpaces = false;
-            Ed.Options.EnableHyperlinks = false;
+            Ed.Options.EnableHyperlinks = true; // Links unterstrichen, Strg+Klick öffnet im Standardbrowser
             Ed.Options.EnableEmailHyperlinks = false;
             Ed.Options.HighlightCurrentLine = false;
             Ed.TextArea.Caret.PositionChanged += (s, e) => UpdateStatus();
@@ -930,6 +930,7 @@ namespace InteksEditor
             Ed.TextArea.SelectionForeground = null;
             Ed.TextArea.SelectionBorder = null;
             Ed.TextArea.Caret.CaretBrush = new SolidColorBrush(fg);
+            Ed.TextArea.TextView.LinkTextForegroundBrush = new SolidColorBrush(fg); // dezent: nur unterstrichen
             Ed.WordWrap = wrap;
             // Zeilennummern: eigener grauer Streifen (Farben wie Android)
             gutter.Back = new SolidColorBrush(dark ? Color.FromRgb(0x25, 0x25, 0x26) : Color.FromRgb(0xE4, 0xE4, 0xE4));
@@ -1349,6 +1350,14 @@ namespace InteksEditor
             MenuCut.IsEnabled = MenuCopy.IsEnabled = MenuDelete.IsEnabled = sel;
             MenuUndo.IsEnabled = Ed.CanUndo;
             MenuRedo.IsEnabled = Ed.CanRedo;
+            menuLink = LinkForMenu();
+            MenuLink.Visibility = menuLink == null ? Visibility.Collapsed : Visibility.Visible;
+            if (menuLink != null)
+            {
+                string shown = Regex.Replace(menuLink, "^https?://(www\\.)?", "", RegexOptions.IgnoreCase);
+                MenuLink.Header = ("Link öffnen: „" + (shown.Length > 32 ? shown.Substring(0, 32) + "…" : shown) + "“").Replace("_", "__");
+                MenuLink.ToolTip = menuLink;
+            }
             string text = WebSearchText();
             MenuWeb.IsEnabled = text.Length > 0;
             MenuWeb.Header = text.Length == 0 ? "Im Web suchen"
@@ -1400,6 +1409,35 @@ namespace InteksEditor
 
         /// <summary>Menü zu, Fokus zurück in den Text - sonst landet die nächste Taste nirgends.</summary>
         private void EditMenu_Closed(object s, RoutedEventArgs e) { if (IsActive) Ed.Focus(); }
+
+        private string menuLink;
+
+        /// <summary>
+        /// Link fürs Rechtsklick-Menü: mit Markierung der Link, in dem sie liegt; ohne Markierung der Link unter
+        /// der Maus (Rechtsklick setzt den Cursor nicht), sonst der am Cursor. Ganze URL auch bei Teilmarkierung.
+        /// </summary>
+        private string LinkForMenu()
+        {
+            if (cur == null) return null;
+            var doc = Ed.Document;
+            int a, b;
+            if (Ed.SelectionLength > 0) { a = Ed.SelectionStart; b = a + Ed.SelectionLength; }
+            else
+            {
+                var pos = Ed.GetPositionFromPoint(Mouse.GetPosition(Ed));
+                a = b = pos.HasValue ? doc.GetOffset(pos.Value.Location) : Ed.CaretOffset;
+            }
+            var line = doc.GetLineByOffset(a);
+            if (b > line.EndOffset || line.Length > 100_000) return null;
+            return Links.At(doc.GetText(line), a - line.Offset, b - line.Offset);
+        }
+
+        private void OpenLink_Click(object s, RoutedEventArgs e)
+        {
+            if (menuLink == null) return;
+            try { Process.Start(new ProcessStartInfo(menuLink) { UseShellExecute = true }); }
+            catch (Exception ex) { Status.Text = "Link öffnen fehlgeschlagen: " + ex.Message; }
+        }
 
         /// <summary>Markierter Text als Suchbegriff; Zeilenumbrüche werden Leerzeichen, dem Browser zuliebe.</summary>
         private string WebSearchText()
