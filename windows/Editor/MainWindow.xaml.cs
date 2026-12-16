@@ -380,6 +380,8 @@ namespace InteksEditor
                 d.Tab.Background = d == cur ? active : d.Marked ? marked : inactive;
                 d.Title.Foreground = d == cur ? Brushes.White : new SolidColorBrush(Color.FromRgb(0xB4, 0xB4, 0xB4));
                 d.Tab.ToolTip = d.Path ?? System.IO.Path.Combine(notesDir, d.Name);
+                // Tab-Filter; der aktuelle Tab bleibt immer sichtbar (man sieht, wo man tippt)
+                d.Tab.Visibility = d == cur || MatchesFilter(d) ? Visibility.Visible : Visibility.Collapsed;
             }
             if (cur != null) Title = DisplayName(cur) + " – Editor";
         }
@@ -1135,8 +1137,12 @@ namespace InteksEditor
                         if (cur != null && docs.Count > 1)
                         {
                             bool back = k == Key.PageUp || (k == Key.Tab && shift);
-                            int i = docs.IndexOf(cur) + (back ? -1 : 1);
-                            Select(docs[(i + docs.Count) % docs.Count]);
+                            int i = docs.IndexOf(cur), n = docs.Count;
+                            for (int step = 1; step < n; step++) // vom Tab-Filter ausgeblendete Tabs überspringen
+                            {
+                                var d = docs[((i + (back ? -step : step)) % n + n) % n];
+                                if (MatchesFilter(d)) { Select(d); break; }
+                            }
                         }
                         e.Handled = true;
                         return;
@@ -1172,13 +1178,41 @@ namespace InteksEditor
         }
 
         /// <summary>Freier Platz in der Menüzeile verhält sich wie die Titelleiste.</summary>
-        private void MenuBar_MouseDown(object sender, MouseButtonEventArgs e)
+        private void MenuRow_MouseDown(object sender, MouseButtonEventArgs e) => DragTitle(e);
+
+        // ---------------------------------------------------------------- Tab-Filter
+
+        private string tabFilter = "";
+
+        private void TabFilter_Changed(object sender, TextChangedEventArgs e)
         {
-            if (e.OriginalSource is DependencyObject o && ItemsControl.ContainerFromElement(MenuBar, o) != null) return; // auf einem Menü
-            if (MenuBar.Items.OfType<MenuItem>().Any(m => m.IsSubmenuOpen)) return; // offenes Menü erst normal schließen
-            e.Handled = true;
-            DragTitle(e);
+            tabFilter = TabFilter.Text;
+            bool empty = tabFilter.Length == 0;
+            TabFilterHint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+            TabFilterClear.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+            RefreshTabs();
+            if (cur != null) ShowTab(cur);
         }
+
+        private void TabFilter_Key(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Escape) { TabFilter.Clear(); Ed.Focus(); e.Handled = true; }
+            else if (e.Key == Key.Enter)
+            {
+                // Enter = ersten passenden Tab öffnen
+                var d = docs.FirstOrDefault(x => x != cur && MatchesFilter(x)) ?? cur;
+                if (d != null) Select(d);
+                e.Handled = true;
+            }
+        }
+
+        private void TabFilterClear_Click(object sender, MouseButtonEventArgs e) { TabFilter.Clear(); e.Handled = true; }
+
+        /// <summary>Volltext (und Name), Groß-/Kleinschreibung egal.</summary>
+        private bool MatchesFilter(Doc d) =>
+            tabFilter.Length == 0
+            || DisplayName(d).Contains(tabFilter, StringComparison.CurrentCultureIgnoreCase)
+            || d.Document.Text.Contains(tabFilter, StringComparison.CurrentCultureIgnoreCase);
 
         private void DragTitle(MouseButtonEventArgs e)
         {

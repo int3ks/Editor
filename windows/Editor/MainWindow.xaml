@@ -181,9 +181,9 @@
             </DockPanel>
         </Border>
 
-        <!-- Freier Platz rechts neben den Menüs = Fenster ziehen (wie die Titelleiste) -->
-        <Menu x:Name="MenuBar" DockPanel.Dock="Top" Background="{StaticResource BarBrush}" Padding="4,0"
-              PreviewMouseLeftButtonDown="MenuBar_MouseDown">
+        <!-- Menüzeile: Menüs, Tab-Filter, Plus (neue Notiz); freier Platz rechts = Fenster ziehen (wie die Titelleiste) -->
+        <DockPanel DockPanel.Dock="Top" Background="{StaticResource BarBrush}">
+        <Menu x:Name="MenuBar" DockPanel.Dock="Left" Background="{StaticResource BarBrush}" Padding="4,0">
             <MenuItem Header="_Datei" x:Name="MenuFile" SubmenuOpened="MenuFile_Opened">
                 <MenuItem Header="Neu" InputGestureText="Strg+N" Click="New_Click" />
                 <MenuItem Header="Öffnen…" InputGestureText="Strg+O" Click="Open_Click" />
@@ -233,10 +233,23 @@
                 <Separator />
                 <MenuItem Header="Über Editor …" Click="About_Click" />
             </MenuItem>
-            <!-- Plus = neue Notiz -->
-            <MenuItem Header="&#xE710;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13"
-                      ToolTip="Neue Notiz (Strg+N)" Click="New_Click" />
         </Menu>
+        <!-- Tab-Filter: blendet alle Tabs aus, deren Text (oder Name) den Suchtext nicht enthält -->
+        <Grid DockPanel.Dock="Left" Width="200" Height="24" Margin="8,0,2,0" VerticalAlignment="Center">
+            <TextBox x:Name="TabFilter" Background="#FF2D2D30" Foreground="{StaticResource BarText}" CaretBrush="White"
+                     BorderBrush="#FF3F3F46" BorderThickness="1" FontSize="13" Padding="4,0,20,0"
+                     VerticalContentAlignment="Center" ToolTip="Tabs filtern: nur Tabs zeigen, die diesen Text enthalten (Esc = leeren)"
+                     TextChanged="TabFilter_Changed" PreviewKeyDown="TabFilter_Key" />
+            <TextBlock x:Name="TabFilterHint" Text="Tabs filtern …" Foreground="#FF7A7A7A" FontSize="13" Margin="7,0,0,0"
+                       VerticalAlignment="Center" IsHitTestVisible="False" />
+            <TextBlock x:Name="TabFilterClear" Text="✕" Foreground="#FF9A9A9A" FontSize="11" Padding="6,0"
+                       HorizontalAlignment="Right" VerticalAlignment="Center" Cursor="Hand" Visibility="Collapsed"
+                       Background="Transparent" MouseLeftButtonUp="TabFilterClear_Click" />
+        </Grid>
+        <Button DockPanel.Dock="Left" Style="{StaticResource CapBtn}" Width="34" FontSize="13" Content="&#xE710;"
+                ToolTip="Neue Notiz (Strg+N)" Click="New_Click" />
+        <Border Background="Transparent" MouseLeftButtonDown="MenuRow_MouseDown" />
+        </DockPanel>
 
         <!-- Statusleiste; Dateityp, Zeilenende und Kodierung anklicken = umstellen (wie Notepad++) -->
         <DockPanel DockPanel.Dock="Bottom" Background="#FF007ACC" TextElement.Foreground="White"
