@@ -181,7 +181,9 @@
             </DockPanel>
         </Border>
 
-        <Menu x:Name="MenuBar" DockPanel.Dock="Top" Background="{StaticResource BarBrush}" Padding="4,0">
+        <!-- Freier Platz rechts neben den Menüs = Fenster ziehen (wie die Titelleiste) -->
+        <Menu x:Name="MenuBar" DockPanel.Dock="Top" Background="{StaticResource BarBrush}" Padding="4,0"
+              PreviewMouseLeftButtonDown="MenuBar_MouseDown">
             <MenuItem Header="_Datei" x:Name="MenuFile" SubmenuOpened="MenuFile_Opened">
                 <MenuItem Header="Neu" InputGestureText="Strg+N" Click="New_Click" />
                 <MenuItem Header="Öffnen…" InputGestureText="Strg+O" Click="Open_Click" />
@@ -231,6 +233,9 @@
                 <Separator />
                 <MenuItem Header="Über Editor …" Click="About_Click" />
             </MenuItem>
+            <!-- Plus = neue Notiz -->
+            <MenuItem Header="&#xE710;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13"
+                      ToolTip="Neue Notiz (Strg+N)" Click="New_Click" />
         </Menu>
 
         <!-- Statusleiste; Dateityp, Zeilenende und Kodierung anklicken = umstellen (wie Notepad++) -->

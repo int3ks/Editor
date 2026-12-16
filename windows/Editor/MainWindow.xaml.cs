@@ -85,6 +85,8 @@ namespace InteksEditor
             Ed.TextArea.Caret.PositionChanged += (s, e) => UpdateStatus();
             Ed.TextArea.SelectionChanged += (s, e) => UpdateStatus();
             Ed.PreviewMouseWheel += Ed_Wheel;
+            // Klick ins Dokument: zugehörigen Tab sichtbar scrollen, falls die Tab-Leiste weggescrollt war
+            Ed.PreviewMouseDown += (s, e) => ShowTab(cur);
 
             stateTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
             stateTimer.Tick += (s, e) => { stateTimer.Stop(); SaveState(); };
@@ -351,7 +353,7 @@ namespace InteksEditor
             RefreshTabs();
             UpdateStatus();
             UpdateJumpHint();
-            d.Tab.BringIntoView();
+            ShowTab(d);
             Title = (string.IsNullOrEmpty(DisplayName(d)) ? "" : DisplayName(d) + " – ") + "Editor";
             ScheduleState();
         }
@@ -1166,6 +1168,20 @@ namespace InteksEditor
         {
             // Nur der freie Platz in der Titelleiste ist „Titelleiste": Tabs und das ✕ melden sich vorher ab.
             if (!ReferenceEquals(e.OriginalSource, TabArea)) return;
+            DragTitle(e);
+        }
+
+        /// <summary>Freier Platz in der Menüzeile verhält sich wie die Titelleiste.</summary>
+        private void MenuBar_MouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.OriginalSource is DependencyObject o && ItemsControl.ContainerFromElement(MenuBar, o) != null) return; // auf einem Menü
+            if (MenuBar.Items.OfType<MenuItem>().Any(m => m.IsSubmenuOpen)) return; // offenes Menü erst normal schließen
+            e.Handled = true;
+            DragTitle(e);
+        }
+
+        private void DragTitle(MouseButtonEventArgs e)
+        {
             if (e.ClickCount == 2) { NewNote(); return; } // Doppelklick auf freie Fläche = neue Notiz
             if (WindowState == WindowState.Maximized) RestoreAt(e);
             DragMove();
@@ -1208,6 +1224,23 @@ namespace InteksEditor
         private void TabRight_Click(object s, RoutedEventArgs e) => ScrollTabs(1);
 
         private static double TabLeftX(UIElement t) => VisualTreeHelper.GetOffset(t).X; // ohne Verschiebung beim Ziehen
+
+        /// <summary>Tab komplett (inkl. ✕) sichtbar scrollen. Nach dem Layout noch einmal prüfen, weil ein
+        /// dabei ein- oder ausgeblendeter Pfeil die sichtbare Breite ändert.</summary>
+        private void ShowTab(Doc d, int tries = 3)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                var t = d?.Tab;
+                if (t == null || !TabPanel.Children.Contains(t)) return;
+                double x = TabScroll.HorizontalOffset, w = TabScroll.ViewportWidth;
+                double l = TabLeftX(t) - t.Margin.Left, r = TabLeftX(t) + t.ActualWidth + t.Margin.Right;
+                if (l < x - 0.5) TabScroll.ScrollToHorizontalOffset(l);
+                else if (r > x + w + 0.5) TabScroll.ScrollToHorizontalOffset(Math.Min(l, r - w));
+                else return;
+                if (tries > 1) ShowTab(d, tries - 1);
+            }));
+        }
 
         /// <summary>Pfeil: der erste (teilweise) verborgene Tab und zwei weitere werden sichtbar.</summary>
         private void ScrollTabs(int dir)
